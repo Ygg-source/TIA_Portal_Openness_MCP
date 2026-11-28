@@ -1,6 +1,7 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory=$true)][ValidateSet('Active','Test')][string]$Channel,
+    [switch]$AllowActiveDeployment,
     [string]$SourceRoot = (Get-Location).Path,
     [string]$RuntimeRoot = 'D:\Users\Administrator\Desktop\YGG\ygg\improve\0-AI\WorkSpace-Codex\TiaMCP-Runtime\V20',
     [string]$RegisterOpennessScript = 'D:\Users\Administrator\Desktop\YGG\ygg\improve\0-AI\WorkSpace-Codex\TIABroX\tools\Register-Openness.ps1'
@@ -14,6 +15,9 @@ $root = (Resolve-Path -LiteralPath $root.Trim()).Path
 Set-Location -LiteralPath $root
 $branch = (& git -C $root branch --show-current).Trim()
 $commit = (& git -C $root rev-parse HEAD).Trim()
+if ($Channel -eq 'Active' -and -not $AllowActiveDeployment) {
+    throw 'Active deployment requires the explicit -AllowActiveDeployment switch after the transition PR is merged.'
+}
 if ($Channel -eq 'Active' -and $branch -ne 'master') { throw "Active deployment is master-only; current branch is '$branch'." }
 if ($Channel -eq 'Test' -and $branch -notmatch '^(feature|fix|chore)/[a-z0-9][a-z0-9-]*$') {
     throw "Test deployment requires an explicitly selected feature/fix/chore branch; current branch is '$branch'."

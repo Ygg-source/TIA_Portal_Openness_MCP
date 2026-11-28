@@ -19,11 +19,13 @@ Do not place Worktrees or runtime packages inside the Git repository.
 - A push to master runs deploy-mcp-v20.yml and deploys only to Active.
 - Test deployment is manual: dispatch the workflow from master, select Test, and provide one explicit feature/fix/chore branch as target_ref.
 - Active manual deployment is permitted only when target_ref=master.
+- Active deployment is additionally gated by the repository Actions variable TIA_MCP_ACTIVE_MASTER_DEPLOYMENT_ENABLED. Leave it unset or false until fix/audit-caller-pin-sources is merged into master. After that merge, set it to true and manually dispatch Active from master once to deploy the latest master commit; subsequent master pushes deploy automatically.
 - Pull requests never deploy.
 - Deployment requires a clean Worktree, TIA Portal V20 build, offline regression suite, dead-tool-reference check, strict bundle validation, Openness whitelist registration, and an MCP STDIO smoke test.
 - A running MCP process at the target EXE path blocks deployment. Close the matching Codex/WorkBuddy session normally and retry. Deployment scripts never terminate an existing MCP process.
 - Deployment smoke tests only call MCP initialize and tools/list; they do not open a TIA project or perform PLC operations.
 - Failed deployment restores the previous package and re-registers its Openness hash. Previous packages remain in Backups.
+- Transition order matters: the migration PR may merge to master before fix/audit-caller-pin-sources. Keep TIA_MCP_ACTIVE_MASTER_DEPLOYMENT_ENABLED unset/false during this period; the Active job will be skipped, preserving the current transition Active package. After the fix/audit-caller-pin-sources PR is merged, set the variable to true and manually dispatch Active from master. This is the point at which Active becomes strictly master-only.
 
 ## GitHub self-hosted runner setup
 
@@ -45,7 +47,7 @@ Create these repository environments:
 - tia-mcp-test
 - tia-mcp-production
 
-Configure required reviewers for both environments. The workflow pauses for approval before accessing the self-hosted runner and changing a runtime channel.
+Configure required reviewers for both environments. The workflow pauses for approval before accessing the self-hosted runner and changing a runtime channel. Also create the repository Actions variable TIA_MCP_ACTIVE_MASTER_DEPLOYMENT_ENABLED with value false initially; change it to true only after the transition fix PR has merged.
 
 ## Manual rollback
 

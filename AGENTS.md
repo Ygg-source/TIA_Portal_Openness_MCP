@@ -67,7 +67,7 @@
 - Active/Test 的固定 EXE 路径必须分别登记到 Siemens Openness V20 白名单。更新前后回读完整路径、UTC 修改时间和 Base64 SHA-256；只修改对应 EXE 条目，保留其他路径、应用、用户组和安全策略。
 - MCP 进程正在使用 Active/Test 时不得覆盖其文件或强制终止进程。构建和验证可以先完成，部署写入待激活状态；等待对应进程正常退出后再切换。
 - 部署前保留上一个可用版本；部署失败或新版本启动验证失败时恢复旧版本。不得把构建成功等同于 MCP 运行成功。
-- 部署入口为 scripts/Deploy-McpV20.ps1 与 .github/workflows/deploy-mcp-v20.yml。Active 只由 master push 部署；Test 仅允许从 master 手动 dispatch，并显式指定 feature/fix/chore 分支。工作流必须使用标签 tia-v20 的 Windows Self-hosted Runner，并通过 tia-mcp-test / tia-mcp-production Environment 审批；不得让 pull_request 代码自动访问本机 TIA 环境或部署目录。
+- 部署入口为 scripts/Deploy-McpV20.ps1 与 .github/workflows/deploy-mcp-v20.yml。Active 只由 master 部署，并要求显式 -AllowActiveDeployment；工作流还必须检查仓库变量 TIA_MCP_ACTIVE_MASTER_DEPLOYMENT_ENABLED=true。该变量必须保持 unset/false，直到 fix/audit-caller-pin-sources PR 合并；合并后由用户设为 true，再从 master 手动部署一次最新 Active。Test 仅允许从 master 手动 dispatch，并显式指定 feature/fix/chore 分支。工作流必须使用标签 tia-v20 的 Windows Self-hosted Runner，并通过 tia-mcp-test / tia-mcp-production Environment 审批；不得让 pull_request 代码自动访问本机 TIA 环境或部署目录。
 - scripts/Rollback-McpV20.ps1 仅在用户明确要求回滚时使用，必须指定 Backups 下的准确备份目录；回滚前后都要检查目标进程、Openness 白名单和 MCP STDIO。
 - C 盘旧仓库只允许在 P6 全部验收完成、所有旧 Codex 会话正常退出且 D 盘新项目已验证后归档；不得提前删除。
 

@@ -22,25 +22,27 @@ permissions:
   contents: read
 
 concurrency:
-  group: mcp-v20-${ github.event_name == 'push' && 'Active' || inputs.channel }
+  group: mcp-v20-${{ github.event_name == 'push' && 'Active' || inputs.channel }}
   cancel-in-progress: false
 
 jobs:
   deploy:
     name: deploy-mcp-v20
+    if: ${{ (github.event_name == 'workflow_dispatch' && inputs.channel == 'Test') || vars.TIA_MCP_ACTIVE_MASTER_DEPLOYMENT_ENABLED == 'true' }}
     runs-on: [self-hosted, Windows, tia-v20]
     timeout-minutes: 60
     environment:
-      name: ${ inputs.channel == 'Test' && 'tia-mcp-test' || 'tia-mcp-production' }
+      name: ${{ inputs.channel == 'Test' && 'tia-mcp-test' || 'tia-mcp-production' }}
     steps:
       - name: Validate deployment request
         shell: pwsh
         env:
-          EVENT_NAME: ${ github.event_name }
-          EVENT_REF: ${ github.ref }
-          EVENT_SHA: ${ github.sha }
-          CHANNEL: ${ github.event_name == 'push' && 'Active' || inputs.channel }
-          TARGET_REF: ${ github.event_name == 'push' && 'master' || inputs.target_ref }
+          EVENT_NAME: ${{ github.event_name }}
+          EVENT_REF: ${{ github.ref }}
+          EVENT_SHA: ${{ github.sha }}
+          CHANNEL: ${{ github.event_name == 'push' && 'Active' || inputs.channel }}
+          TARGET_REF: ${{ github.event_name == 'push' && 'master' || inputs.target_ref }}
+          ACTIVE_MASTER_ENABLED: ${{ vars.TIA_MCP_ACTIVE_MASTER_DEPLOYMENT_ENABLED }}
         run: |
           $ErrorActionPreference = 'Stop'
           if ($env:EVENT_REF -ne 'refs/heads/master') {
@@ -48,6 +50,9 @@ jobs:
           }
           if ($env:CHANNEL -eq 'Active' -and $env:TARGET_REF -ne 'master') {
             throw 'Active deployment is master-only.'
+          }
+          if ($env:CHANNEL -eq 'Active' -and $env:ACTIVE_MASTER_ENABLED -ne 'true') {
+            throw 'Active deployment gate is closed. Merge fix/audit-caller-pin-sources first, then set TIA_MCP_ACTIVE_MASTER_DEPLOYMENT_ENABLED=true.'
           }
           if ($env:CHANNEL -eq 'Test' -and $env:TARGET_REF -notmatch '^(feature|fix|chore)/[a-z0-9][a-z0-9-]*$') {
             throw 'Test deployment requires an explicit feature/fix/chore branch.'
@@ -59,16 +64,16 @@ jobs:
       - name: Checkout trusted target ref
         uses: actions/checkout@v4
         with:
-          ref: ${ github.event_name == 'push' && 'master' || inputs.target_ref }
+          ref: ${{ github.event_name == 'push' && 'master' || inputs.target_ref }}
           fetch-depth: 0
           persist-credentials: false
 
       - name: Verify checked out ref
         shell: pwsh
         env:
-          EVENT_NAME: ${ github.event_name }
-          EVENT_SHA: ${ github.sha }
-          TARGET_REF: ${ github.event_name == 'push' && 'master' || inputs.target_ref }
+          EVENT_NAME: ${{ github.event_name }}
+          EVENT_SHA: ${{ github.sha }}
+          TARGET_REF: ${{ github.event_name == 'push' && 'master' || inputs.target_ref }}
         run: |
           $ErrorActionPreference = 'Stop'
           $actualBranch = (git branch --show-current).Trim()
@@ -83,8 +88,10 @@ jobs:
       - name: Build, validate, package and deploy V20
         shell: pwsh
         env:
-          CHANNEL: ${ github.event_name == 'push' && 'Active' || inputs.channel }
+          CHANNEL: ${{ github.event_name == 'push' && 'Active' || inputs.channel }}
         run: |
           $ErrorActionPreference = 'Stop'
-          & pwsh.exe -NoProfile -File .\scripts\Deploy-McpV20.ps1 -Channel $env:CHANNEL -SourceRoot $env:GITHUB_WORKSPACE
+          $arguments = @('-Channel', $env:CHANNEL, '-SourceRoot', $env:GITHUB_WORKSPACE)
+          if ($env:CHANNEL -eq 'Active') { $arguments += '-AllowActiveDeployment' }
+          & pwsh.exe -NoProfile -File .\scripts\Deploy-McpV20.ps1 @arguments
           if ($LASTEXITCODE -ne 0) { throw "Deploy-McpV20.ps1 failed with exit code $LASTEXITCODE." }
