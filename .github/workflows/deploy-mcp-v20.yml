@@ -1,0 +1,90 @@
+name: deploy-mcp-v20
+
+on:
+  push:
+    branches: [master]
+  workflow_dispatch:
+    inputs:
+      channel:
+        description: Runtime channel to deploy
+        required: true
+        type: choice
+        options:
+          - Test
+          - Active
+        default: Test
+      target_ref:
+        description: Explicit local branch name to deploy (Active requires master)
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mcp-v20-${ github.event_name == 'push' && 'Active' || inputs.channel }
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    name: deploy-mcp-v20
+    runs-on: [self-hosted, Windows, tia-v20]
+    timeout-minutes: 60
+    environment:
+      name: ${ inputs.channel == 'Test' && 'tia-mcp-test' || 'tia-mcp-production' }
+    steps:
+      - name: Validate deployment request
+        shell: pwsh
+        env:
+          EVENT_NAME: ${ github.event_name }
+          EVENT_REF: ${ github.ref }
+          EVENT_SHA: ${ github.sha }
+          CHANNEL: ${ github.event_name == 'push' && 'Active' || inputs.channel }
+          TARGET_REF: ${ github.event_name == 'push' && 'master' || inputs.target_ref }
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:EVENT_REF -ne 'refs/heads/master') {
+            throw 'The trusted workflow definition must be dispatched from master.'
+          }
+          if ($env:CHANNEL -eq 'Active' -and $env:TARGET_REF -ne 'master') {
+            throw 'Active deployment is master-only.'
+          }
+          if ($env:CHANNEL -eq 'Test' -and $env:TARGET_REF -notmatch '^(feature|fix|chore)/[a-z0-9][a-z0-9-]*$') {
+            throw 'Test deployment requires an explicit feature/fix/chore branch.'
+          }
+          if ($env:EVENT_NAME -eq 'push' -and $env:CHANNEL -ne 'Active') {
+            throw 'A master push may deploy Active only.'
+          }
+
+      - name: Checkout trusted target ref
+        uses: actions/checkout@v4
+        with:
+          ref: ${ github.event_name == 'push' && 'master' || inputs.target_ref }
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Verify checked out ref
+        shell: pwsh
+        env:
+          EVENT_NAME: ${ github.event_name }
+          EVENT_SHA: ${ github.sha }
+          TARGET_REF: ${ github.event_name == 'push' && 'master' || inputs.target_ref }
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $actualBranch = (git branch --show-current).Trim()
+          $actualSha = (git rev-parse HEAD).Trim()
+          if ($actualBranch -ne $env:TARGET_REF) {
+            throw "Checked out branch '$actualBranch' does not match requested '$($env:TARGET_REF)'."
+          }
+          if ($env:EVENT_NAME -eq 'push' -and $actualSha -ne $env:EVENT_SHA) {
+            throw "Master advanced before deployment. Expected $($env:EVENT_SHA), checked out $actualSha. Rerun the workflow."
+          }
+
+      - name: Build, validate, package and deploy V20
+        shell: pwsh
+        env:
+          CHANNEL: ${ github.event_name == 'push' && 'Active' || inputs.channel }
+        run: |
+          $ErrorActionPreference = 'Stop'
+          & pwsh.exe -NoProfile -File .\scripts\Deploy-McpV20.ps1 -Channel $env:CHANNEL -SourceRoot $env:GITHUB_WORKSPACE
+          if ($LASTEXITCODE -ne 0) { throw "Deploy-McpV20.ps1 failed with exit code $LASTEXITCODE." }
