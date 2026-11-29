@@ -3,12 +3,11 @@ name: validate-bundle
 # Note: a full compile-CI is NOT possible on hosted runners — the build needs
 # Siemens.Engineering.dll from a licensed TIA Portal install, which GitHub
 # runners don't have. This offline check validates bundle integrity instead
-# (required files, JSON parse, blueprint list, tool roster). For compile checks,
-# use a self-hosted runner with TIA Portal installed.
+# (required files, JSON parse, blueprint list, tool roster).
+# For local V20 compilation/Openness validation, use the machine with TIA Portal V20 from a Codex session.
+# Deploy Active/Test only when the user explicitly requests it; see docs/operations/v20-runtime-deployment.md.
 
 on:
-  push:
-    branches: [master]
   pull_request:
 
 permissions:

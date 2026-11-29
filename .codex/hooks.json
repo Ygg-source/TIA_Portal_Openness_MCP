@@ -1,0 +1,42 @@
+{
+  "description": "TiaMCP project lifecycle hooks: identify the current Worktree, capture a per-turn Git baseline, and checkpoint only changes introduced during that turn.",
+  "hooks": {
+    "SessionStart": [
+      {
+        "matcher": "startup|resume|clear|compact|fork",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "pwsh.exe -NoProfile -File \"D:\\Users\\Administrator\\Desktop\\YGG\\ygg\\improve\\0-AI\\WorkSpace-Codex\\TiaMCP\\.codex\\hooks\\SessionStart.ps1\"",
+            "timeout": 15,
+            "statusMessage": "Checking TiaMCP Worktree"
+          }
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "pwsh.exe -NoProfile -File \"D:\\Users\\Administrator\\Desktop\\YGG\\ygg\\improve\\0-AI\\WorkSpace-Codex\\TiaMCP\\.codex\\hooks\\UserPromptSubmit.ps1\"",
+            "timeout": 15,
+            "statusMessage": "Recording turn Git baseline"
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "pwsh.exe -NoProfile -File \"D:\\Users\\Administrator\\Desktop\\YGG\\ygg\\improve\\0-AI\\WorkSpace-Codex\\TiaMCP\\scripts\\Finalize-Session.ps1\"",
+            "timeout": 120,
+            "statusMessage": "Saving TiaMCP Git checkpoint"
+          }
+        ]
+      }
+    ]
+  }
+}
