@@ -5,8 +5,6 @@ name: offline-checks
 # 这里跑的是不需要 TIA 的那两类检查：零依赖回归用例，和面向调用方的文案一致性。
 
 on:
-  push:
-    branches: [master]
   pull_request:
 
 permissions:

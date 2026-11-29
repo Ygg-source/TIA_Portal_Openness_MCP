@@ -1,7 +1,6 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory=$true)][ValidateSet('Active','Test')][string]$Channel,
-    [switch]$AllowActiveDeployment,
     [string]$SourceRoot = (Get-Location).Path,
     [string]$RuntimeRoot = 'D:\Users\Administrator\Desktop\YGG\ygg\improve\0-AI\WorkSpace-Codex\TiaMCP-Runtime\V20',
     [string]$RegisterOpennessScript = 'D:\Users\Administrator\Desktop\YGG\ygg\improve\0-AI\WorkSpace-Codex\TIABroX\tools\Register-Openness.ps1'
@@ -13,12 +12,26 @@ $root = (& git -C $SourceRoot rev-parse --show-toplevel 2>$null)
 if ($LASTEXITCODE -ne 0) { throw 'SourceRoot is not a Git repository.' }
 $root = (Resolve-Path -LiteralPath $root.Trim()).Path
 Set-Location -LiteralPath $root
-$branch = (& git -C $root branch --show-current).Trim()
+$branchOutput = & git -C $root branch --show-current
+if ($LASTEXITCODE -ne 0) { throw 'Could not determine the source Git branch.' }
+$branch = ''
+if ($null -ne $branchOutput) { $branch = ([string]$branchOutput).Trim() }
 $commit = (& git -C $root rev-parse HEAD).Trim()
-if ($Channel -eq 'Active' -and -not $AllowActiveDeployment) {
-    throw 'Active deployment requires the explicit -AllowActiveDeployment switch after the transition PR is merged.'
+if ($Channel -eq 'Active') {
+    $originMaster = (& git -C $root rev-parse --verify origin/master 2>$null)
+    if ($LASTEXITCODE -ne 0) { throw 'Active deployment requires a fetched origin/master ref. Fetch origin/master only after the user explicitly requests Active deployment.' }
+    $originMaster = $originMaster.Trim()
+    if ($branch -eq 'master') {
+        if ($commit -ne $originMaster) { throw "Active deployment requires the exact origin/master commit. HEAD=$commit origin/master=$originMaster. Refresh the dedicated deployment Worktree." }
+    }
+    elseif ([string]::IsNullOrWhiteSpace($branch) -and $commit -eq $originMaster) {
+        # A detached temporary Worktree at the exact fetched origin/master is valid.
+        $branch = 'master'
+    }
+    else {
+        throw "Active deployment requires master or a detached HEAD exactly matching origin/master; current branch='$branch', HEAD=$commit, origin/master=$originMaster."
+    }
 }
-if ($Channel -eq 'Active' -and $branch -ne 'master') { throw "Active deployment is master-only; current branch is '$branch'." }
 if ($Channel -eq 'Test' -and $branch -notmatch '^(feature|fix|chore)/[a-z0-9][a-z0-9-]*$') {
     throw "Test deployment requires an explicitly selected feature/fix/chore branch; current branch is '$branch'."
 }

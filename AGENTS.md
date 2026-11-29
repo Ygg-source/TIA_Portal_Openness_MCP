@@ -62,12 +62,13 @@
 - 适用的离线验证包括 V20 Release 构建、TiaMcpServer.Tests 控制台回归、scripts/Check-DeadToolReferences.py 和 scripts/Validate-Bundle.ps1 -Strict。按变更范围增加真实 TIA V20 / Openness 回归；纯文档修改不执行无关构建。
 - 每个 Worktree 的构建、测试和打包都必须与其 Commit SHA 对应，禁止读取其他分支遗留的 bin/、obj/ 或编译产物作为验证结果。
 - MCP 交付包必须包含同一 Commit 的完整受跟踪运行资源及对应 V20 编译产物；至少保留 templates/、tools/、必要的 docs/ 和程序资源。部署包根目录必须同时包含程序资源定位所需的 templates/ 与 tools/，MCP 的工作目录设为交付包根目录。
-- 正式 MCP Active 默认只跟随 master。迁移过渡期允许使用 fix/audit-caller-pin-sources 的基线 Commit 396a1fe；该分支对应 PR 合并到 master 并完成 master 构建后，必须切换为严格 master-only，不得再由功能分支覆盖 Active。
-- 功能分支只允许部署到独立 Test；必须由用户明确指定分支。Test 部署不得覆盖 Active。
+- Active 只能部署用户明确指定的最新 origin/master Commit；部署前由 Codex 在用户明确要求后 fetch origin/master，并使用独立临时 detached Worktree 构建，不能借用当前功能分支或修改当前会话 Worktree。
+- Test 只能部署用户明确指定的 feature/fix/chore 分支；必须使用该分支自己的干净 Worktree，并核验 HEAD 是该分支当前提交。Test 部署不得覆盖 Active。
+- 只有用户在当前 Codex 会话明确要求“部署 Active”或“部署 Test”，并明确来源（Active 固定为 origin/master；Test 必须指定分支）后，才允许调用 scripts/Deploy-McpV20.ps1。PR 创建、Push、Squash Merge、master 更新、Codex Stop Hook 或其他后台机制均不得触发 MCP 构建或部署。
 - Active/Test 的固定 EXE 路径必须分别登记到 Siemens Openness V20 白名单。更新前后回读完整路径、UTC 修改时间和 Base64 SHA-256；只修改对应 EXE 条目，保留其他路径、应用、用户组和安全策略。
 - MCP 进程正在使用 Active/Test 时不得覆盖其文件或强制终止进程。构建和验证可以先完成，部署写入待激活状态；等待对应进程正常退出后再切换。
 - 部署前保留上一个可用版本；部署失败或新版本启动验证失败时恢复旧版本。不得把构建成功等同于 MCP 运行成功。
-- 部署入口为 scripts/Deploy-McpV20.ps1 与 .github/workflows/deploy-mcp-v20.yml。Active 只由 master 部署，并要求显式 -AllowActiveDeployment；工作流还必须检查仓库变量 TIA_MCP_ACTIVE_MASTER_DEPLOYMENT_ENABLED=true。该变量必须保持 unset/false，直到 fix/audit-caller-pin-sources PR 合并；合并后由用户设为 true，再从 master 手动部署一次最新 Active。Test 仅允许从 master 手动 dispatch，并显式指定 feature/fix/chore 分支。工作流必须使用标签 tia-v20 的 Windows Self-hosted Runner，并通过 tia-mcp-test / tia-mcp-production Environment 审批；不得让 pull_request 代码自动访问本机 TIA 环境或部署目录。
+- MCP 构建和部署唯一入口为 scripts/Deploy-McpV20.ps1，由当前 Codex 会话在用户明确授权后直接调用；禁止创建 GitHub Actions MCP 部署工作流、Self-hosted Runner 部署链路、仓库部署变量或部署 Environment。GitHub Actions 仅保留 offline-checks.yml 与 validate.yml 的 pull_request 代码检查，不得监听 push/master，不得在 PR 合并或 master 更新时触发 MCP 构建/部署。
 - scripts/Rollback-McpV20.ps1 仅在用户明确要求回滚时使用，必须指定 Backups 下的准确备份目录；回滚前后都要检查目标进程、Openness 白名单和 MCP STDIO。
 - C 盘旧仓库只允许在 P6 全部验收完成、所有旧 Codex 会话正常退出且 D 盘新项目已验证后归档；不得提前删除。
 
