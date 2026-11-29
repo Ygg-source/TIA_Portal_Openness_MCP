@@ -17,5 +17,15 @@ Desktop.ini
 *.pdb
 bin-build/
 
-# python 缓存
+# Python cache
 __pycache__/
+
+# Local Codex environment and machine-only workspace data
+.codex/environments/
+/InputCheck/
+/outputs/
+/runtime/v20/
+
+# Local audit configuration
+/skills/audit-plc-input-usage/config/audit-config.json
+/workbuddy/skills/audit-plc-input-usage/config/audit-config.json
