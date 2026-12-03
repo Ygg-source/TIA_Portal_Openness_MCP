@@ -337,7 +337,7 @@ namespace TiaMcpServer.Siemens
                     {
                         var access = InstructionAccess((string?)part.Attribute("Name"), pin);
                         directions.Add(access);
-                        use.HasOtherWrite |= access == "Unknown" || PlcInputUsageAudit.IsWrite(access);
+                        use.HasOtherWrite |= access == "Unknown" || PlcIoUsageAudit.IsWrite(access);
                         if (contactPorts != null && pin == "operand" && ContactSource(part) is { } source
                             && !TraceContactPins(uid!, parts, contactPorts, (call, name, section, callUid) =>
                                 AddPin(call, name, section, callUid, source)))

@@ -1,7 +1,7 @@
 [CmdletBinding(DefaultParameterSetName = 'Read')]
 param(
     [Parameter(ParameterSetName = 'Read')]
-    [string]$Path = (Join-Path $env:USERPROFILE '.agents/skills/audit-plc-input-usage/config/audit-config.json'),
+    [string]$Path = (Join-Path $env:USERPROFILE '.agents/skills/audit-plc-io-usage/config/audit-config.json'),
     [Parameter(Mandatory, ParameterSetName = 'Initialize')]
     [switch]$Initialize
 )

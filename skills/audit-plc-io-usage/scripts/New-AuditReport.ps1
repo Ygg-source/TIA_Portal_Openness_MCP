@@ -24,7 +24,7 @@ $countLabels = [ordered]@{
     unconfirmedCount = '无法确认'
     notEvaluatedCount = '未评价'
     excludedCount = '注释排除'
-    unusedCount = '未使用'
+    unusedCount = 'PLC 程序未使用'
 }
 foreach ($key in $countLabels.Keys) {
     if ($data[$key] -isnot [long] -or $data[$key] -lt 0) { throw "PLC 检查响应缺少有效统计。$key" }
@@ -51,6 +51,7 @@ $statusLabels = @{
     INCOMPLETE = @('无法确认', 'yellow')
     NOT_EVALUATED = @('未评价', 'gray')
     DISABLED = @('未启用', 'gray')
+    UNUSED = @('PLC 程序未使用', 'gray')
 }
 function StatusBadge([string]$Status, [bool]$Enabled = $true) {
     if (-not $Enabled) { $Status = 'DISABLED' }
@@ -63,7 +64,7 @@ $summary = switch -CaseSensitive ($data.overallStatus) {
     'PASS'          { '已检查的 I/O 点均合格。' }
     'FAIL'          { '发现不合格的 I/O 点。' }
     'INCOMPLETE'    { '本次覆盖不完整，无法确认整体结果。' }
-    'UNUSED'        { '检查范围内没有已使用的 I/O 点。' }
+    'UNUSED'        { '检查范围内没有确认的普通 PLC 程序用法。' }
     'NOT_EVALUATED' { '程序检查规则均未启用。' }
     default         { throw 'PLC 检查响应的总体结果无法识别。' }
 }
@@ -79,7 +80,7 @@ function Format-CoverageBlock($Block) {
     $identity
 }
 
-$coverageHtml = if (-not $data.complete) {
+$coverageHtml = if (($data.plcProgramComplete ?? $data.complete) -eq $false) {
     $details = [ordered]@{
         '程序块导出失败' = [Collections.Generic.List[string]]::new()
         '程序块读取或解析失败' = [Collections.Generic.List[string]]::new()
@@ -114,6 +115,26 @@ $coverageHtml = if (-not $data.complete) {
     }
     if ($sections) { '<h2>覆盖缺口</h2>' + ($sections -join [Environment]::NewLine) }
 }
+
+$hmiLabels = @{
+    FOUND = '已发现绑定'
+    NOT_FOUND = '未发现绑定'
+    INCOMPLETE = '扫描不完整，无法确认'
+    NO_SUPPORTED_HMI = '没有受支持的 HMI 软件对象'
+}
+$hmiHtml = if ($data.hmiScan) {
+    $scan = $data.hmiScan
+    $hmiStats = '软件 {0}，成功 {1}，失败 {2}，读取变量 {3}，已解析 I/O 绑定 {4}，无法解析 {5}，范围内匹配 {6}。' -f
+        $scan.softwareCount, $scan.successfulSoftwareCount, $scan.failedSoftwareCount, $scan.variableCount,
+        $scan.resolvedBindingCount, $scan.unresolvedBindingCount, $scan.matchedBindingCount
+    $issues = foreach ($issue in $scan.issues) {
+        '<li>{0} · {1} · {2}</li>' -f (Html $issue.source), (Html $issue.code), (Html $issue.reason)
+    }
+    '<h2>HMI 绑定扫描</h2><p>{0}。{1}</p><p>显示工程配置中的 HMI 变量绑定。画面和运行时用法未检查。GRAPH 按 PLC 程序证据独立判断。</p>' -f
+        (Html $hmiLabels[$scan.status]), (Html $hmiStats)
+    if ($issues) { '<ul>' + ($issues -join '') + '</ul>' }
+}
+$hmiHeader = if ($data.hmiScan) { '<th scope="col">HMI 变量绑定</th>' } else { '' }
 
 # 仅展示已确认属于普通程序的调用目标。清单用于显示过滤，审计结论始终来自 MCP。
 $displayableCallees = @{}
@@ -225,9 +246,12 @@ $stats = foreach ($key in $countLabels.Keys) {
 $rows = [Text.StringBuilder]::new()
 $seen = @{}
 foreach ($point in $data.points) {
-    if ($point.status -cin 'EXCLUDED', 'UNUSED') { continue }
-    if ($point.status -cnotin $countByStatus.Keys) { throw 'PLC 检查响应含无法识别的单点结果。' }
-    $seen[$point.status]++
+    if ($point.status -cin 'EXCLUDED', 'UNUSED') {
+        if ($point.hmiBindings.Count -eq 0) { continue }
+    } else {
+        if ($point.status -cnotin $countByStatus.Keys) { throw 'PLC 检查响应含无法识别的单点结果。' }
+        $seen[$point.status]++
+    }
     $isOutput = $point.address -match '^\s*%?Q'
     $comment = if ($point.commentStatus -ceq 'INCOMPLETE' -or
         ($point.comment -is [Collections.IDictionary] -and $point.comment.Contains('_error'))) {
@@ -243,7 +267,7 @@ foreach ($point in $data.points) {
         $texts -join [Environment]::NewLine
     }
     $table = '—'
-    if ($point.status -ceq 'FAIL' -and $point.Contains('table')) {
+    if (($point.status -ceq 'FAIL' -or $point.hmiBindings.Count -gt 0) -and $point.Contains('table')) {
         if ($null -eq $point.table) { $table = '无变量表归属' }
         elseif ($point.table) { $table = $point.table }
     }
@@ -291,7 +315,8 @@ foreach ($point in $data.points) {
         }
     )
     if ($uses.Count -eq 0) {
-        $uses = @('<td>—</td><td>—</td><td>—</td><td>—</td>' + (Get-AssessmentCells $null $null $shownReasons $isOutput))
+        $assessment = if ($point.hmiBindings.Count -gt 0) { $point }
+        $uses = @('<td>—</td><td>—</td><td>—</td><td>—</td>' + (Get-AssessmentCells $assessment $null $shownReasons $isOutput))
     }
     $pointDetail = @(
         if ($point.references.Count -gt 0 -and $null -eq $point.references[0].assessment) {
@@ -309,16 +334,31 @@ foreach ($point in $data.points) {
     $name = if ($point.name) { $point.name } else { '未命名' }
     $identity = '<th scope="rowgroup" {0}>{1}</th><td {0}>{2}</td><td {0}>{3}</td><td class="tag-table" {0}>{4}</td>' -f
         $span, (Html $name), (Html $point.address), (Html $comment), (Html $table)
+    $hmiCell = if ($data.hmiScan) {
+        $bindingDetails = foreach ($binding in $point.hmiBindings) {
+            $kind = if ($binding.bindingKind -ceq 'plcSymbol') { 'PLC 符号' } else { '绝对地址' }
+            $text = '{0} / {1} / {2} · {3} · {4} · {5}' -f
+                $binding.hmiSoftware, $binding.tagTablePath, $binding.tagName, $binding.connection, $kind, $binding.resolvedAddress
+            if ($binding.plcTag) { $text += " · $($binding.plcTag)" }
+            '<li>{0}</li>' -f (Html $text)
+        }
+        $label = $hmiLabels[$point.hmiBindingStatus]
+        if ($point.hmiBindings.Count -gt 0 -and -not $data.hmiScan.complete) { $label += '，扫描仍有缺口' }
+        '<td {0}>{1}{2}</td>' -f $span, (Html $label), $(if ($bindingDetails) { '<ul>' + ($bindingDetails -join '') + '</ul>' })
+    }
     $pointOutcome = '<td {0}>{1}<div>{2}</div></td>' -f
         $span, (StatusBadge $point.status), (Html ($pointDetail -join [Environment]::NewLine))
-    [void]$rows.AppendLine("<tbody><tr>$identity$($uses[0])$pointOutcome</tr>")
+    [void]$rows.AppendLine("<tbody><tr>$identity$($uses[0])$pointOutcome$hmiCell</tr>")
     for ($i = 1; $i -lt $uses.Count; $i++) { [void]$rows.AppendLine("<tr>$($uses[$i])</tr>") }
     [void]$rows.AppendLine('</tbody>')
 }
 foreach ($status in $countByStatus.Keys) {
     if ([int]$seen[$status] -ne $data[$countByStatus[$status]]) { throw '检测明细与 MCP 统计不一致。' }
 }
-if ($rows.Length -eq 0) { [void]$rows.AppendLine('<tbody><tr><td colspan="14">没有参与检测的 I/O 点。</td></tr></tbody>') }
+if ($rows.Length -eq 0) {
+    $columns = if ($data.hmiScan) { 15 } else { 14 }
+    [void]$rows.AppendLine(('<tbody><tr><td colspan="{0}">没有参与检测的 I/O 点。</td></tr></tbody>' -f $columns))
+}
 
 $checkedAt = if ($result.meta.timestamp) { [DateTimeOffset]$result.meta.timestamp } else { [DateTimeOffset]::Now }
 $html = @"
@@ -352,16 +392,17 @@ span{display:inline-block;padding:.04rem .32rem;border-radius:.2rem;white-space:
 <p><strong>检查范围</strong> $(Html ($data.addressRanges -join '、'))　<strong>检查时间</strong> $(Html $checkedAt.ToString('yyyy-MM-dd HH:mm:ss zzz'))</p>
 <p><strong>结果</strong> $(Html $summary)</p>
 $coverageHtml
+$hmiHtml
 <dl>$($stats -join [Environment]::NewLine)</dl>
 <p><strong>颜色说明</strong> $(StatusBadge 'PASS') $(StatusBadge 'FAIL') $(StatusBadge 'INCOMPLETE') $(StatusBadge 'DISABLED') $(StatusBadge 'NOT_EVALUATED')</p>
 <div class="table"><table aria-label="I/O 点检查明细">
-<thead><tr><th scope="col">名称</th><th scope="col">地址</th><th scope="col">注释</th><th scope="col">变量表路径</th><th scope="col">调用者 A</th><th scope="col">程序位置</th><th scope="col">被调用 FB/FC B</th><th scope="col">实际引脚</th><th scope="col">位置检查</th><th scope="col">引脚检查</th><th scope="col">GRAPH 检查</th><th scope="col">行结果</th><th scope="col">行原因</th><th scope="col">I/O 点综合结果</th></tr></thead>
+<thead><tr><th scope="col">名称</th><th scope="col">地址</th><th scope="col">注释</th><th scope="col">变量表路径</th><th scope="col">调用者 A</th><th scope="col">程序位置</th><th scope="col">被调用 FB/FC B</th><th scope="col">实际引脚</th><th scope="col">位置检查</th><th scope="col">引脚检查</th><th scope="col">GRAPH 检查</th><th scope="col">行结果</th><th scope="col">行原因</th><th scope="col">PLC 程序结果</th>$hmiHeader</tr></thead>
 $rows</table></div>
 </main></body></html>
 "@
 
 $directory = $config.report.outputDirectory
-if (-not $directory) { $directory = Join-Path ([Environment]::GetFolderPath('MyDocuments')) 'TIA-PLC-Input-Audit-Reports' }
+if (-not $directory) { $directory = Join-Path ([Environment]::GetFolderPath('MyDocuments')) 'TIA-PLC-IO-Audit-Reports' }
 [void][IO.Directory]::CreateDirectory($directory)
 $stamp = Get-Date -Format 'yyyyMMdd_HHmmss_fffffff'
 $path = Join-Path $directory ('{0}_{1}.html' -f $config.report.fileNamePrefix, $stamp)

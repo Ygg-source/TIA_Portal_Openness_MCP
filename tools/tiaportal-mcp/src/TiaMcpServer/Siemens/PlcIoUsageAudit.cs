@@ -12,7 +12,7 @@ namespace TiaMcpServer.Siemens
     internal readonly struct PlcInputSpan
     {
         private static readonly Regex AddressPattern = new Regex(
-            @"^%?(?<area>[IQ])(?:(?:X)?(?<byte>[0-9]+)\s*\.\s*(?<bit>[0-7])|(?<size>[BWD])\s*(?<byte>[0-9]+))$",
+            @"^%?(?<area>[IQ])(?:(?:X)?\s*(?<byte>[0-9]+)\s*\.\s*(?<bit>[0-7])|(?<size>[BWD])\s*(?<byte>[0-9]+))$",
             RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
         internal PlcInputSpan(long start, long end, bool isOutput) { Start = start; End = end; IsOutput = isOutput; }
@@ -151,7 +151,7 @@ namespace TiaMcpServer.Siemens
             ["blockNumber"] = caller?.BlockNumber ?? BlockNumber, ["blockName"] = caller?.BlockName ?? BlockName,
             ["callerOrigin"] = caller?.Origin ?? Origin,
             ["language"] = Language, ["access"] = Access, ["location"] = Location, ["detail"] = Detail,
-            ["accessComplete"] = AccessComplete && (PlcInputUsageAudit.IsRead(Access) || PlcInputUsageAudit.IsWrite(Access)),
+            ["accessComplete"] = AccessComplete && (PlcIoUsageAudit.IsRead(Access) || PlcIoUsageAudit.IsWrite(Access)),
             ["inOutWriteAllowed"] = inOutWriteAllowed,
             ["address"] = Address, ["origin"] = Origin, ["absolute"] = Absolute, ["confirmedUsage"] = ConfirmedUsage,
             ["network"] = Network, ["symbol"] = Symbol, ["graphRegion"] = GraphRegion,
@@ -199,12 +199,12 @@ namespace TiaMcpServer.Siemens
         [JsonPropertyName("targetBlockName")] public string? TargetBlockName { get; set; }
     }
 
-    internal sealed class PlcInputUsageAudit
+    internal sealed class PlcIoUsageAudit
     {
         private static readonly Regex NativeGraphOperation = new Regex(
             @"(?:^| ▶ )(?<side>前|后)(?:永久|固定)指令\s+(?<number>[0-9]+)(?=\s|$)", RegexOptions.CultureInvariant);
 
-        internal PlcInputUsageAudit(string[] addressRanges, bool commentEnabled, string[]? keywords,
+        internal PlcIoUsageAudit(string[] addressRanges, bool commentEnabled, string[]? keywords,
             bool blockEnabled, string blockType, int blockNumber, string language,
             bool callPinEnabled = false, string? callBlockType = null, int? callBlockNumber = null,
             string? callBlockName = null, bool graphEnabled = false,
@@ -430,8 +430,18 @@ namespace TiaMcpServer.Siemens
         }
 
         internal JsonObject Summarize(IEnumerable<PlcInputAuditPoint> points, IEnumerable<string> warnings,
-            bool inventoryComplete, bool absoluteScanComplete, bool callPinScanComplete = true, bool graphScanComplete = true)
+            bool inventoryComplete, bool absoluteScanComplete, bool callPinScanComplete = true, bool graphScanComplete = true,
+            PlcIoHmiAudit? hmi = null)
         {
+            HashSet<PlcInputSpan>? hmiOnlyAddresses = null;
+            if (hmi != null)
+            {
+                var knownPoints = points.ToList();
+                var knownSpans = new HashSet<PlcInputSpan>(knownPoints.Select(p => p.Span));
+                hmiOnlyAddresses = new HashSet<PlcInputSpan>(hmi.MatchedSpans.Where(span => !knownSpans.Contains(span)));
+                points = knownPoints.Concat(hmiOnlyAddresses
+                    .Select(span => new PlcInputAuditPoint { Span = span, Address = span.Canonical }));
+            }
             var rows = new JsonArray();
             var counts = new Dictionary<string, int>(StringComparer.Ordinal)
             {
@@ -446,17 +456,22 @@ namespace TiaMcpServer.Siemens
                 var callerEnabled = !point.Span.IsOutput && BlockEnabled;
                 var pinEnabled = !point.Span.IsOutput && CallPinEnabled;
                 var allowedUsages = point.Span.IsOutput ? null : AllowedUsages;
-                if (point.Table == null) absoluteOnly++;
+                if (point.Table == null)
+                {
+                    if (hmiOnlyAddresses?.Contains(point.Span) != true) absoluteOnly++;
+                }
                 else tags++;
                 var references = DistinctReferences(point.References);
                 var hasUse = references.Any(r => r.ConfirmedUsage);
                 var identityComplete = inventoryComplete && point.ReferencesComplete && point.SymbolScanComplete
                     && references.All(r => r.ConfirmedUsage);
                 var usageComplete = identityComplete && absoluteScanComplete && graphScanComplete && point.GraphSymbolScanComplete;
-                if (!hasUse && usageComplete && (!pinEnabled || callPinScanComplete))
+                var hmiBindings = hmi?.Bindings(point.Span);
+                var unused = !hasUse && usageComplete && (!pinEnabled || callPinScanComplete);
+                if (unused && point.HasSafetyUse) safetyOnlyExcluded++;
+                if (unused && (hmiBindings == null || hmiBindings.Count == 0))
                 {
                     counts["UNUSED"]++;
-                    if (point.HasSafetyUse) safetyOnlyExcluded++;
                     continue;
                 }
                 var commentError = point.Comment.ContainsKey("_error");
@@ -734,7 +749,7 @@ namespace TiaMcpServer.Siemens
                 var callerStatus = RuleStatus(callerEnabled, callerFail, callerComplete);
                 var pinStatus = RuleStatus(pinEnabled, pinFail, pinComplete);
                 var graphStatus = RuleStatus(GraphEnabled, graphFail, graphComplete);
-                var status = excluded ? "EXCLUDED" : callerFail || pinFail || graphFail || commentFail ? "FAIL" : !complete ? "INCOMPLETE"
+                var status = unused ? "UNUSED" : excluded ? "EXCLUDED" : callerFail || pinFail || graphFail || commentFail ? "FAIL" : !complete ? "INCOMPLETE"
                     : callerEnabled || pinEnabled || GraphEnabled || checkComment ? "PASS" : "NOT_EVALUATED";
                 counts[status]++;
                 if (!excluded && hasUse) used++;
@@ -743,7 +758,7 @@ namespace TiaMcpServer.Siemens
                 if (pinFail) pinFailures++;
                 if (graphFail) graphFailures++;
                 if (commentFail) commentFailures++;
-                rows.Add(new JsonObject
+                var row = new JsonObject
                 {
                     ["name"] = point.Name, ["address"] = point.Address, ["coveredAddress"] = point.Span.Canonical,
                     ["table"] = point.Table, ["softwareUnit"] = point.SoftwareUnit, ["comment"] = point.Comment.DeepClone(),
@@ -765,16 +780,24 @@ namespace TiaMcpServer.Siemens
                     ["commentStatus"] = commentStatus,
                     ["reasons"] = Strings(violations.Select(v => v!["message"]!.GetValue<string>()).Concat(reasons).Distinct()),
                     ["uncertaintyReasons"] = Strings(reasons.Distinct()), ["violations"] = violations,
-                });
+                };
+                if (hmiBindings != null)
+                {
+                    row["hmiBindings"] = hmiBindings;
+                    row["hmiBindingStatus"] = hmiBindings.Count != 0 ? "FOUND"
+                        : hmi!.Status == "FOUND" ? "NOT_FOUND" : hmi.Status;
+                }
+                rows.Add(row);
 
                 string RuleStatus(bool enabled, bool fail, bool ruleComplete) => !enabled || excluded ? "NOT_EVALUATED"
                     : fail ? "FAIL" : !ruleComplete ? "INCOMPLETE" : !hasUse ? "UNUSED" : "PASS";
             }
 
             var checkedCount = counts["PASS"] + counts["FAIL"] + counts["INCOMPLETE"] + counts["NOT_EVALUATED"];
-            var allComplete = inventoryComplete && absoluteScanComplete && graphScanComplete
+            var plcComplete = inventoryComplete && absoluteScanComplete && graphScanComplete
                 && (!CallPinEnabled || callPinScanComplete) && !anyIncomplete;
-            return new JsonObject
+            var allComplete = plcComplete && (hmi?.Complete ?? true);
+            var report = new JsonObject
             {
                 ["addressRanges"] = Strings(AddressRanges),
                 ["configuration"] = new JsonObject
@@ -805,6 +828,12 @@ namespace TiaMcpServer.Siemens
                 ["overallStatus"] = counts["FAIL"] > 0 ? "FAIL" : !allComplete ? "INCOMPLETE"
                     : checkedCount == 0 ? "UNUSED" : counts["PASS"] == 0 ? "NOT_EVALUATED" : "PASS",
             };
+            if (hmi != null)
+            {
+                report["plcProgramComplete"] = plcComplete;
+                report["hmiScan"] = hmi.ToJson();
+            }
+            return report;
         }
 
         internal static JsonArray Strings(IEnumerable<string> values)

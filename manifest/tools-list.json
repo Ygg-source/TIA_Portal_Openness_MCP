@@ -172,10 +172,10 @@
       "description": "[L1][Project]Attach MCP to an already-open TIA Portal project by name (avoids disposed project handles)."
     },
     {
-      "name": "AuditPlcInputUsage",
+      "name": "AuditPlcIoUsage",
       "layer": "L1",
       "domain": "PLC-Software",
-      "method": "AuditPlcInputUsage",
+      "method": "AuditPlcIoUsage",
       "returnType": "",
       "parameters": [
         "softwarePath",
@@ -195,7 +195,7 @@
         "skipFbNames",
         "allowedUsages"
       ],
-      "description": "[L1][PLC-Software][READ-ONLY] Audit PLC I and Q addresses in the open project, including software units. Checks tag comments and direct GRAPH uses for I/O points. Caller access and FB/FC pin rules apply to I addresses only."
+      "description": "[L1][PLC-Software][READ-ONLY] PLC I/O Usage Audit for I and Q addresses. Reports standard PLC program references, comment and GRAPH checks, and independent HMI tag bindings. Caller and FB/FC pin rules apply to I addresses only. Retains points with HMI bindings even when PLC program usage is absent. Excludes safety, know-how protected, ProDiag and system blocks and technology object references. Requires a PLC software path and inclusive I/O ranges."
     },
     {
       "name": "BindUnifiedHmiButtonPressedTag",

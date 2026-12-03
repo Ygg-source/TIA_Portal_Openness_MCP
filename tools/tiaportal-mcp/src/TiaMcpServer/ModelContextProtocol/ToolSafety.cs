@@ -58,7 +58,7 @@ namespace TiaMcpServer.ModelContextProtocol
 
         private static readonly HashSet<string> ReadOnlyExtra = new HashSet<string>(StringComparer.Ordinal)
         {
-            "RunOnlineMonitoringSafetySelfTest", "RunHmiActionScriptRecipeSafetySelfTest", "AuditPlcInputUsage",
+            "RunOnlineMonitoringSafetySelfTest", "RunHmiActionScriptRecipeSafetySelfTest", "AuditPlcIoUsage",
         };
 
         // Prefix matches that are NOT read-only despite the verb.

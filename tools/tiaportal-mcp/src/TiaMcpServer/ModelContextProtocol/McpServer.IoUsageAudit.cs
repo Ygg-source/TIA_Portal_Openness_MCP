@@ -9,8 +9,8 @@ namespace TiaMcpServer.ModelContextProtocol
 {
     public partial class McpServer
     {
-        [McpServerTool(Name = "AuditPlcInputUsage"), Description("[L1][PLC-Software][READ-ONLY] Audit standard PLC I/O uses, missing tag comments, and direct GRAPH use. Caller and FB/FC pin rules apply to I addresses only. Confirmed unused points contribute only to summary counts. Excludes safety, know-how protected, ProDiag and system blocks and technology object references. Requires a PLC software path and inclusive I/O ranges.")]
-        public static ResponseJsonReport AuditPlcInputUsage(
+        [McpServerTool(Name = "AuditPlcIoUsage"), Description("[L1][PLC-Software][READ-ONLY] PLC I/O Usage Audit for I and Q addresses. Reports standard PLC program references, comment and GRAPH checks, and independent HMI tag bindings. Caller and FB/FC pin rules apply to I addresses only. Retains points with HMI bindings even when PLC program usage is absent. Excludes safety, know-how protected, ProDiag and system blocks and technology object references. Requires a PLC software path and inclusive I/O ranges.")]
+        public static ResponseJsonReport AuditPlcIoUsage(
             [Description("PLC Software object path from GetProjectTree")] string softwarePath,
             [Description("Inclusive ranges, e.g. [\"%I0.0..%I1.7\", \"%QB8..%QW12\"]; each range stays within I or Q, and a single address is allowed")] string[] addressRanges,
             [Description("Exclude variables with a matching comment in any project language. Missing comments on used tags are always checked.")] bool commentFilterEnabled = true,
@@ -30,11 +30,11 @@ namespace TiaMcpServer.ModelContextProtocol
         {
             try
             {
-                var audit = new PlcInputUsageAudit(addressRanges, commentFilterEnabled, commentKeywords,
+                var audit = new PlcIoUsageAudit(addressRanges, commentFilterEnabled, commentKeywords,
                     fbRuleEnabled, requiredBlockType, requiredBlockNumber, requiredLanguage,
                     callPinRuleEnabled, requiredCallBlockType, requiredCallBlockNumber, requiredCallBlockName, graphTransitionRuleEnabled,
                     skipFbNumbers, skipFbNames, allowedUsages);
-                var data = Portal.AuditPlcInputUsage(softwarePath, audit);
+                var data = Portal.AuditPlcIoUsage(softwarePath, audit);
                 return new ResponseJsonReport
                 {
                     Ok = true,
@@ -48,7 +48,7 @@ namespace TiaMcpServer.ModelContextProtocol
                 };
             }
             catch (ArgumentException ex) { throw new McpException(ex.Message, McpErrorCode.InvalidParams); }
-            catch (Exception ex) when (ex is not McpException) { throw EditError("AuditPlcInputUsage", softwarePath, ex); }
+            catch (Exception ex) when (ex is not McpException) { throw EditError("AuditPlcIoUsage", softwarePath, ex); }
         }
     }
 }

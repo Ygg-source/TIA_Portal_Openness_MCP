@@ -1,6 +1,6 @@
 {
   "mcpServers": {
-    "tia-plc-input-audit": {
+    "tia-plc-io-audit": {
       "type": "stdio",
       "command": "SET_BY_PREPARE_WORKBUDDY",
       "args": ["--tia-major-version", "20", "--profile", "lite", "--read-only"],

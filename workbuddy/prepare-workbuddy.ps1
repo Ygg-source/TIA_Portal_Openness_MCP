@@ -16,7 +16,7 @@ if (-not $Package) {
         throw 'McpExePath 必须指向本机的 MCP EXE 文件。'
     }
     $config = Get-Content -Raw -LiteralPath (Join-Path $PSScriptRoot 'mcp.json.template') | ConvertFrom-Json
-    $config.mcpServers.'tia-plc-input-audit'.command = $exe.FullName
+    $config.mcpServers.'tia-plc-io-audit'.command = $exe.FullName
     $path = Join-Path $output 'mcp.json'
     $file = [IO.File]::Open($path, 'CreateNew', 'Write')
     $writer = [IO.StreamWriter]::new($file)
@@ -26,9 +26,9 @@ if (-not $Package) {
     return
 }
 
-$skillName = 'audit-plc-input-usage'
+$skillName = 'audit-plc-io-usage'
 $sourceSkill = Join-Path $PSScriptRoot "../skills/$skillName"
-$zip = Join-Path $output 'tia-plc-input-audit-workbuddy.zip'
+$zip = Join-Path $output 'tia-plc-io-audit-workbuddy.zip'
 if (Test-Path -LiteralPath $zip) { throw "分发包已存在，请另选输出目录。$zip" }
 $stage = New-Item -ItemType Directory -Path (Join-Path $output ('workbuddy-' + [guid]::NewGuid().ToString('N')))
 $skill = Join-Path $stage.FullName "skills/$skillName"

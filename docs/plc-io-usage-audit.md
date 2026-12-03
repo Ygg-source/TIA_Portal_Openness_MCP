@@ -1,8 +1,8 @@
 # V20 PLC I/O 点使用审计
 
-使用 Codex 或 WorkBuddy 读取配置并生成中文 HTML 时，参阅 [PLC I/O 点检查技能](../skills/audit-plc-input-usage/README.md)。 [WorkBuddy 分发说明](../workbuddy/README.md)
+使用 Codex 或 WorkBuddy 读取配置并生成中文 HTML 时，参阅 [PLC I/O 点检查技能](../skills/audit-plc-io-usage/README.md)。 [WorkBuddy 分发说明](../workbuddy/README.md)
 
-`AuditPlcInputUsage` 是 lite Profile 的只读工具。打开单个工程后，从 `GetProjectTree` 取实际 PLC Software 路径。下面的例子检查一段 I 地址和一段 Q 地址并应用默认规则。
+`AuditPlcIoUsage` 是 lite Profile 的只读工具。打开单个工程后，从 `GetProjectTree` 取实际 PLC Software 路径。下面的例子检查一段 I 地址和一段 Q 地址并应用默认规则。
 
 ```json
 {
@@ -21,7 +21,7 @@
 
 `softwarePath` 和 `addressRanges` 必填。范围两端均包含，支持 `..` 或 `-` 分隔，单个地址也可用作一段。I 点使用 I 地址，O 点使用 Q 地址。每段的两端必须同属 I 或 Q，同一次调用可包含两类范围。位、字节、字、双字分别占用 1、8、16、32 位。变量地址覆盖区间与任意范围有交集时纳入审计，多个范围重叠时每个变量仍只列一次。结构化 I/O 标签使用原生交叉引用返回的地址跨度。绝对操作数按地址覆盖关联到变量，缺少完整覆盖时另列一条绝对地址记录。
 
-确认未使用的变量直接计入 `unusedCount`。对其余变量，启用 `commentFilterEnabled` 时，任何项目语言的注释命中关键词都会将变量标为 `EXCLUDED`。关键词按不区分大小写的子串匹配。关闭该选项只停用关键词排除。
+确认没有普通 PLC 程序用法的变量计入 `unusedCount`。其中有 HMI 绑定的点也保留在明细中，程序状态仍为 `UNUSED`。对参与程序检查的其余变量，启用 `commentFilterEnabled` 时，任何项目语言的注释命中关键词都会将变量标为 `EXCLUDED`。关键词按不区分大小写的子串匹配。关闭该选项只停用关键词排除。
 
 ## 检查规则
 
@@ -50,6 +50,21 @@ STL 按指令和操作数位置区分读取、写入和读写。例如 `A`、`AN
 
 STL 的 FB/FC 调用沿用 `callPinConnections`。从 `CallInfo` 获取目标、实例和实参，结合块清单及可读接口补充身份与方向。受保护的被调用块只使用调用处已有的引脚方向及块清单身份。间接寻址、动态索引、指针，以及无法识别的操作数、指令或网络结构会降低覆盖完整性。
 
+## HMI 绑定
+
+同一次调用读取工程中 Openness 可访问的 Classic `HmiTarget` 和 Unified `HmiSoftware`，覆盖设备组、未分组设备以及各级分组内的变量表。Unified 优先批量读取绑定属性，批量失败时逐项定位原因。连接按各 HMI 自己的连接清单查找。集成连接读取 PLC 伙伴和站点，Unified 非集成连接读取 `InitialAddress.PlcAddress`，并与 PLC 的工程组态 IPv4 地址唯一匹配。Classic 通过可访问的动态属性读取连接、控制器变量和逻辑地址。V20 未公开连接归属或变量属性时，报告相应缺口。相同连接名可以出现在不同 HMI 上。
+
+确认连接属于当前审计 PLC 后，绝对绑定直接解析地址，符号绑定使用该 PLC 的变量表查询 `LogicalAddress`。同一 PLC 中符号重名、连接端点重名、同一端点地址对应多个 PLC、符号缺失或两种地址读数冲突时，报告原因。无法从变量表解析且没有可识别地址的 DB 或 UDT 成员绑定也会列入缺口。HMI 绑定匹配要求区域、起始位及宽度一致，例如 `QX02501.7` 与 `%Q2501.7` 等价，`%QB2501` 则保留其自己的字节地址记录。
+
+HMI 绑定表示 HMI 工程配置了 PLC 地址关联。画面使用和运行时访问不在本次检查范围内。程序引用、注释、调用者、FB/FC 引脚和 GRAPH 的判定仍沿用程序审计证据。
+
+- `points[].hmiBindings` 保留全部匹配，字段包括 `hmiSoftware`、`hmiSoftwarePath`、`tagTablePath`、`tagName`、`connection`、`plcName`、`plcTag`、`address` 和 `resolvedAddress`。`bindingKind` 为 `absoluteAddress` 或 `plcSymbol`。只有 HMI 绑定的地址也会出现在 `points` 中。
+- `hmiScan` 返回 `status`、`complete` 和 `issues[]`（含 `code`、`source`、`reason`）。`FOUND` 表示完整且在范围内发现绑定，`NOT_FOUND` 表示完整且未发现，`INCOMPLETE` 表示仍有缺口，`NO_SUPPORTED_HMI` 表示工程枚举完成且没有受支持的软件对象。点级 `hmiBindingStatus` 可以在整体扫描尚未完成时显示 `FOUND`，以保留已核实证据。
+- HMI 统计字段为 `softwareCount`、`successfulSoftwareCount`、`failedSoftwareCount`、`variableCount`、`resolvedBindingCount`、`unresolvedBindingCount` 和 `matchedBindingCount`。成功解析数覆盖选定 PLC 的 I/Q 地址，范围内匹配数只统计与审计范围相交的绑定。属于其他已核实 PLC 的绑定不纳入该 PLC 的地址解析统计。
+- `plcProgramComplete` 表示原有 PLC 程序覆盖完整性。顶层 `complete` 同时反映 PLC 程序和 HMI 覆盖。各点的原有程序判定及 `complete` 仍使用程序覆盖信息。
+
+[Siemens V20 Unified 变量属性](https://docs.tia.siemens.cloud/r/en-us/v20/functions-for-accessing-the-data-of-an-hmi-unified-device-rt-unified/hmisoftware-rt-unified/tags-rt-unified/accessing-tag-properties-rt-unified) · [Siemens V20 Unified 连接属性](https://docs.tia.siemens.cloud/r/en-us/v20/functions-for-accessing-the-data-of-an-hmi-unified-device-rt-unified/hmisoftware-rt-unified/connections-rt-unified/accessing-connection-properties-rt-unified) · [Siemens V20 Classic 变量表枚举](https://docs.tia.siemens.cloud/r/en-us/v20/tia-portal-openness-api-for-automation-of-engineering-workflows/tia-portal-openness-api/functions-for-accessing-the-data-of-an-hmi-device/tag-table/enumerating-tags-of-an-hmi-tag-table)
+
 ## 结果
 
 可在用户 JSON 的 `scope.skipFbBlocks` 填写编号和名称的混合数组，例如 `[81, 120, "Feedback_Check"]`。读取脚本将它映射成 MCP 的 `skipFbNumbers` 和 `skipFbNames`。匹配编号或完整名称（忽略大小写）的普通 FB 将从调用者扫描和用法统计中排除。其他块调用这些可读 FB 且调用位置缺少引脚方向时，会按需导出接口元数据以确认该外部用法。
@@ -58,7 +73,7 @@ STL 的 FB/FC 调用沿用 `callPinConnections`。从 `CallInfo` 获取目标、
 
 - `data.projectName`、`plcName`、`plcModel`、`plcOrderNumber` 和 `softwarePath` 标识被审计的 PLC。CPU 型号和订货号为只读信息。
 - `addressRanges` 和 `configuration` 记录有效配置，包括多组模式的 `configuration.allowedUsages`。`totalTagCount` 是所有 PLC 变量数。`inputTagTableCount` 和 `outputTagTableCount` 分别统计含 I 或 Q 变量的表。`rangeTagCount` 和 `absoluteOnlyCount` 分别统计范围内的命名变量与独立绝对操作数。
-- `checkedInputCount = passCount + failCount + unconfirmedCount + notEvaluatedCount`。沿用字段名，统计参与检查的 I 点和 O 点，每点计一次。只有原生引用、SimaticML、符号、地址和适用区域均扫描完整，且无普通程序用法和潜在用法时，才计入 `unusedCount`，跳过所有规则和 `points` 明细。确认仅有安全引用的点也计入 `unusedCount`，其子集数量见 `safetyOnlyExcludedCount`。关键词排除单独计入 `excludedCount`。
+- `checkedInputCount = passCount + failCount + unconfirmedCount + notEvaluatedCount`。沿用字段名，统计参与检查的 I 点和 O 点，每点计一次。只有原生引用、SimaticML、符号、地址和适用区域均扫描完整，且无普通程序用法和潜在用法时，才计入 `unusedCount`。存在 HMI 绑定时保留 `points` 明细。确认仅有安全引用的点也计入 `unusedCount`，其子集数量见 `safetyOnlyExcludedCount`。关键词排除单独计入 `excludedCount`。
 - `unconfirmedCount` 统计综合状态为 `INCOMPLETE` 的点。已确认违规且存在覆盖不足的点计入 `failCount` 和 `partiallyUnconfirmedCount`。需要原有重叠口径的直接调用方可读取 `legacyUnconfirmedCount`。按规则分别违反的点数见 `ruleViolationCounts`，其中 `comment` 统计缺失注释的点。安全块总跳过数见 `safetySkippedBlockCount`，导出尝试数见 `coverage.xmlExportAttempts` 和 `coverage.safetyXmlExportAttempts`。
 - `points` 返回变量身份、注释、`references`、`callPinConnections`、`graphLocations`、`violations`、`reasons` 和 `complete`。`table` 是变量表枚举时获取的完整路径，例如 `Sensors/Inputs`、`Software units/UnitA/Sensors/Inputs`。根表返回表名，无表归属的绝对地址返回空值。`callerRuleStatus` 亦保留为旧字段 `ruleStatus`。其余状态分别见 `commentStatus`、`callPinRuleStatus` 和 `graphDirectUseStatus`。引脚连接包含调用者、网络、被调用块、实例、引脚、方向及确认状态。GRAPH 位置包含区域、网络、转换名和编号（适用时）。前后固定指令的序号见 `graphOperationNumber`。
 - 每个解析位置和每个实际引脚都在 `references[].assessment` 或 `references[].callPins[].assessment` 中提供对应的规则状态、综合状态、完整性和原因。显示引脚行时取该引脚的判定。旧参数模式下，已确认没有引脚连接的位置，其行级引脚状态为 `NOT_EVALUATED`，仍按整个点检查是否缺少目标引脚连接。调用者违规按 `field` 分别给出 `blockType`、`blockNumber`、`language` 的 `expected` 和 `actual`，继续使用 `WRONG_CALLER` 代码。多组模式下，无匹配调用者时用差异最少的一组说明各字段差异。GRAPH 违规使用 `graphRegion` 区分三种位置。

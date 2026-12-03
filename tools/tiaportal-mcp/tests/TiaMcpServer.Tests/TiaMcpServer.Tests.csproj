@@ -1,4 +1,4 @@
-﻿<Project Sdk="Microsoft.NET.Sdk">
+<Project Sdk="Microsoft.NET.Sdk">
   <!--
     最小离线自检套件。
 
@@ -82,7 +82,8 @@
     <Compile Include="..\..\src\TiaMcpServer\ModelContextProtocol\TypeMemberReader.cs" Link="TypeMemberReader.cs" />
     <Compile Include="..\..\src\TiaMcpServer\ModelContextProtocol\ClassicHmiMinimalPackageBuilder.cs" Link="ClassicHmiMinimalPackageBuilder.cs" />
     <Compile Include="..\..\src\TiaMcpServer\ModelContextProtocol\ClassicHmiScreenXmlBuilder.cs" Link="ClassicHmiScreenXmlBuilder.cs" />
-    <Compile Include="..\..\src\TiaMcpServer\Siemens\PlcInputUsageAudit.cs" Link="PlcInputUsageAudit.cs" />
+    <Compile Include="..\..\src\TiaMcpServer\Siemens\PlcIoUsageAudit.cs" Link="PlcIoUsageAudit.cs" />
+    <Compile Include="..\..\src\TiaMcpServer\Siemens\PlcIoHmiAudit.cs" Link="PlcIoHmiAudit.cs" />
     <Compile Include="..\..\src\TiaMcpServer\Siemens\PlcInputSimaticMl.cs" Link="PlcInputSimaticMl.cs" />
     <Compile Include="..\..\src\TiaMcpServer\Siemens\PlcInputStatementList.cs" Link="PlcInputStatementList.cs" />
   </ItemGroup>

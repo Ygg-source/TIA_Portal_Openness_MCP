@@ -189,15 +189,46 @@ namespace TiaMcpServer.ModelContextProtocol
             return value;
         }
 
+        internal static Dictionary<string, object?>? ReadAttributes(object target, string[] names)
+        {
+            var method = target.GetType().GetMethod("GetAttributes", new[] { typeof(IEnumerable<string>) });
+            if (method == null) return null;
+            try
+            {
+                if (method.Invoke(target, new object[] { names }) is IList<object?> values && values.Count == names.Length)
+                {
+                    var result = new Dictionary<string, object?>(names.Length, StringComparer.Ordinal);
+                    for (var i = 0; i < names.Length; i++) result.Add(names[i], values[i]);
+                    return result;
+                }
+            }
+            catch (Exception ex) when (!PortalFailureClassifier.IsPortalProcessLost(ex))
+            {
+                // A failed batch cannot identify the broken attribute, so the caller reads it individually.
+            }
+            return null;
+        }
+
         /// <summary>
         /// Like <see cref="ReadAttribute"/>, but says whether the object HAS the attribute: a value
         /// of null and "no such attribute" (a typo such as 'Adress') must not look the same.
         /// </summary>
         public static bool TryReadAttribute(object target, string attributeName, out object? value)
+            => TryReadAttribute(target, attributeName, out value, out _);
+
+        internal static bool TryReadAttribute(object target, string attributeName, out object? value, out string? error,
+            bool preferProperty = false)
         {
             value = null;
+            error = null;
             try
             {
+                var prop = target.GetType().GetProperty(attributeName, BindingFlags.Public | BindingFlags.Instance);
+                if (preferProperty && prop != null)
+                {
+                    value = prop.GetValue(target);
+                    return true;
+                }
                 var getAttribute = target.GetType().GetMethod("GetAttribute", new[] { typeof(string) });
                 if (getAttribute != null)
                 {
@@ -206,19 +237,20 @@ namespace TiaMcpServer.ModelContextProtocol
                         value = getAttribute.Invoke(target, new object[] { attributeName });
                         return true;
                     }
-                    catch
+                    catch (Exception ex)
                     {
-                        // unsupported attribute name: fall through to the property route
+                        error = Describe(ex);
                     }
                 }
 
-                var prop = target.GetType().GetProperty(attributeName, BindingFlags.Public | BindingFlags.Instance);
                 if (prop == null) return false;
                 value = prop.GetValue(target);
+                error = null;
                 return true;
             }
-            catch
+            catch (Exception ex)
             {
+                error = Describe(ex);
                 return false;
             }
         }
@@ -230,35 +262,45 @@ namespace TiaMcpServer.ModelContextProtocol
         /// <param name="errors">Receives every group/table collection that broke off half way, so a
         /// partial list is never reported as the complete one.</param>
         public static List<object> EnumerateTagTables(object hmiSoftware, List<string>? errors = null)
+            => EnumerateTagTablePaths(hmiSoftware, errors).ConvertAll(entry => entry.Table);
+
+        internal static List<(object Table, string Group)> EnumerateTagTablePaths(object hmiSoftware, List<string>? errors)
         {
-            var result = new List<object>();
+            var result = new List<(object Table, string Group)>();
             if (hmiSoftware == null) return result;
 
             var visited = new HashSet<object>(ReferenceComparer.Instance);
-            var pending = new Stack<object>();
+            var pending = new Stack<(object Container, string Group)>();
 
-            foreach (var root in TagRoots(hmiSoftware))
+            foreach (var root in TagRoots(hmiSoftware, errors))
             {
-                pending.Push(root);
+                pending.Push((root, ""));
             }
 
-            var ordered = new List<object>();
+            var ordered = new List<(object Container, string Group)>();
             while (pending.Count > 0)
             {
-                var container = pending.Pop();
+                var (container, path) = pending.Pop();
                 if (!visited.Add(container)) continue;
-                ordered.Add(container);
+                ordered.Add((container, path));
 
-                var children = new List<object>();
+                var children = new List<(object Container, string Group)>();
                 foreach (var propName in TagTableGroupProperties)
                 {
-                    if (GetProperty(container, propName) is IEnumerable groups && !(groups is string))
+                    if (GetProperty(container, propName, errors) is IEnumerable groups && !(groups is string))
                     {
                         try
                         {
                             foreach (var group in groups)
                             {
-                                if (group != null) children.Add(group);
+                                if (group != null)
+                                {
+                                    string? name = null;
+                                    try { name = GetName(group); }
+                                    catch (Exception ex) { errors?.Add($"reading group name in '{path}' failed: {Describe(ex)}"); }
+                                    if (string.IsNullOrWhiteSpace(name)) errors?.Add($"unnamed HMI tag group in '{path}'");
+                                    children.Add((group, (path.Length == 0 ? "" : path + "/") + (name ?? "?")));
+                                }
                             }
                         }
                         catch (Exception ex)
@@ -271,17 +313,17 @@ namespace TiaMcpServer.ModelContextProtocol
                 for (var i = children.Count - 1; i >= 0; i--) pending.Push(children[i]);
             }
 
-            var seenTables = new HashSet<object>(ReferenceComparer.Instance);
-            foreach (var container in ordered)
+            var seenTables = new HashSet<object>();
+            foreach (var (container, path) in ordered)
             {
                 foreach (var propName in TagTableCollectionProperties)
                 {
-                    if (!(GetProperty(container, propName) is IEnumerable tables) || tables is string) continue;
+                    if (!(GetProperty(container, propName, errors) is IEnumerable tables) || tables is string) continue;
                     try
                     {
                         foreach (var table in tables)
                         {
-                            if (table != null && seenTables.Add(table)) result.Add(table);
+                            if (table != null && seenTables.Add(table)) result.Add((table, path));
                         }
                     }
                     catch (Exception ex)
@@ -290,6 +332,8 @@ namespace TiaMcpServer.ModelContextProtocol
                     }
                     break;   // first collection that exists on this container wins
                 }
+                var defaultTable = GetProperty(container, "DefaultTagTable", errors);
+                if (defaultTable != null && seenTables.Add(defaultTable)) result.Add((defaultTable, path));
             }
 
             return result;
@@ -327,7 +371,7 @@ namespace TiaMcpServer.ModelContextProtocol
             object? collection;
             try
             {
-                collection = GetProperty(owner, propertyName);
+                collection = owner.GetType().GetProperty(propertyName, BindingFlags.Public | BindingFlags.Instance)?.GetValue(owner);
             }
             catch (Exception ex)
             {
@@ -403,38 +447,31 @@ namespace TiaMcpServer.ModelContextProtocol
         /// </summary>
         public static bool IsSuccess(int readCount, int failedCount) => failedCount == 0;
 
-        private static IEnumerable<object> TagRoots(object hmiSoftware)
+        private static IEnumerable<object> TagRoots(object hmiSoftware, List<string>? errors)
         {
             yield return hmiSoftware;
 
             foreach (var propName in TagTableRootProperties)
             {
-                object? folder = null;
-                try
-                {
-                    folder = GetProperty(hmiSoftware, propName);
-                }
-                catch
-                {
-                    // best-effort
-                }
+                var folder = GetProperty(hmiSoftware, propName, errors);
                 if (folder != null) yield return folder;
             }
         }
 
-        private static object? GetProperty(object obj, string name)
+        private static object? GetProperty(object obj, string name, List<string>? errors)
         {
             try
             {
                 return obj.GetType().GetProperty(name, BindingFlags.Public | BindingFlags.Instance)?.GetValue(obj);
             }
-            catch
+            catch (Exception ex)
             {
+                errors?.Add($"reading '{name}' of '{GetNameSafe(obj)}' failed: {Describe(ex)}");
                 return null;
             }
         }
 
-        private static string Describe(Exception ex)
+        internal static string Describe(Exception ex)
         {
             var inner = ex is TargetInvocationException tie && tie.InnerException != null ? tie.InnerException : ex;
             return $"{inner.GetType().Name}: {inner.Message}";

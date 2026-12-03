@@ -1,10 +1,10 @@
-# TIA PLC I/O 点使用情况检查
+# PLC I/O 点使用审计
 
-在 Windows 上通过 TIA Portal V20 MCP 只读审计单个工程。需要 PowerShell 7、可用的 Siemens Openness 和包含 AuditPlcInputUsage 的 V20 MCP。
+在 Windows 上通过 TIA Portal V20 MCP 只读审计单个工程。需要 PowerShell 7、可用的 Siemens Openness 和包含 AuditPlcIoUsage 的 V20 MCP。
 
 ## 安装和使用
 
-仓库维护技能源码，Codex 从 %USERPROFILE%\.agents\skills\audit-plc-input-usage 加载。将 SKILL.md、README.md、scripts 和 config 中的公开示例复制到同名用户级目录后，可在 Codex 新会话选择 $audit-plc-input-usage。仅首次缺少本机用户配置时运行：
+仓库维护技能源码，Codex 从 %USERPROFILE%\.agents\skills\audit-plc-io-usage 加载。将 SKILL.md、README.md、scripts 和 config 中的公开示例复制到同名用户级目录后，可在 Codex 新会话选择 $audit-plc-io-usage。仅首次缺少本机用户配置时运行：
 
 ~~~powershell
 pwsh.exe -NoProfile -File "<技能目录>\scripts\Read-AuditConfig.ps1" -Initialize
@@ -40,7 +40,7 @@ pwsh.exe -NoProfile -File "<技能目录>\scripts\Read-AuditConfig.ps1" -Initial
 | checks.callPinTarget.targetBlockName | 启用时填 B 在 TIA 工程中的实际完整名称。停用时可留空。 |
 | checks.allowedUsages | 可选非空数组。每项包含一组 `fbReadOnly` 和 `callPinTarget`。出现时使用数组内的组合规则。 |
 | checks.graphDirectUse.enabled | true 时检查 GRAPH 转换条件、前固定指令、后固定指令是否直接使用 I/O 点。 |
-| report.outputDirectory | 填本机完整目录路径。留空时使用 Windows 文档目录下的 TIA-PLC-Input-Audit-Reports。JSON 中可写 D:/Reports/TIA 或 D:\\Reports\\TIA。 |
+| report.outputDirectory | 填本机完整目录路径。留空时使用 Windows 文档目录下的 TIA-PLC-IO-Audit-Reports。JSON 中可写 D:/Reports/TIA 或 D:\\Reports\\TIA。 |
 | report.fileNamePrefix | HTML 文件名前缀。脚本自动加时间戳和扩展名。 |
 
 启用 B 规则时，将 callPinTarget.enabled 改为 true，并在同一个对象中填写目标的实际类型、编号和名称。三个字段都须匹配同一块。调用者 A 仍由 fbReadOnly 控制。I 点允许 Input、InOut。O 点只检查 GRAPH 直接使用和变量注释。I 点经 MCP 确认的常开或常闭触点连到目标 Input、InOut 时同样合格。报告沿用 MCP 的最终结论和实际引脚。GRAPH 的三个区域及 STL 的读取、写入、SET、SAVE 和调用引脚均由 MCP 检查。
@@ -78,7 +78,9 @@ pwsh.exe -NoProfile -File "<技能目录>\scripts\Read-AuditConfig.ps1" -Path "D
 
 ## HTML 报告
 
-报告首页显示工程、PLC、CPU 型号、订货号、范围和检查时间。CPU 型号和订货号仅供核对。检测总数使用 MCP 的 checkedInputCount，等于合格、不合格、无法确认、未评价之和。同一审计点即使有多处违规，也只计一次。注释排除和未使用单独计数。MCP 确认未使用的 I/O 点只计入 unusedCount。旧响应若含 UNUSED 明细，生成报告时跳过。无法确认使用情况的 I/O 点仍留在明细与检测统计中。
+HMI 列显示绑定软件、变量表路径、变量名、连接和绑定方式。HMI 扫描汇总显示软件、变量、匹配数量及失败原因。绑定表示工程中配置了变量关联。画面使用及运行时访问超出检查范围。GRAPH、调用者和引脚仍按 PLC 程序证据判断。
+
+报告首页显示工程、PLC、CPU 型号、订货号、范围和检查时间。CPU 型号和订货号仅供核对。检测总数使用 MCP 的 checkedInputCount，等于合格、不合格、无法确认、未评价之和。同一审计点即使有多处违规，也只计一次。注释排除和未使用单独计数。只有 HMI 绑定的点也保留明细，并沿用 MCP 的程序状态。无法确认使用情况的 I/O 点仍留在明细与检测统计中。
 
 每个程序位置和实际引脚单独一行，编号显示为“程序段 XX”。位置、引脚、GRAPH、行结果和行原因使用 MCP 的对应判定。O 点的位置检查和引脚检查显示“不适用”，GRAPH 违规位置仍可查看。一个位置同时有多种违规时，每种原因单独列出。调用者的块类型、编号、编程语言各自显示要求和实际值。GRAPH 原因区分转换条件、前固定指令和后固定指令。I/O 点综合结果每点只显示一次，并补充尚未在行内展示的原因。旧版 MCP 只有点级判定时，I/O 点综合结果列保留该判定。绿色为合格，红色为不合格，黄色为无法确认，灰色为未启用或未评价。
 
@@ -98,4 +100,4 @@ MCP 固定排除 Know-how protected、ProDiag OB、ProDiag FB、系统块、安�
 pwsh.exe -NoProfile -File .\workbuddy\prepare-workbuddy.ps1 -Package -OutputDirectory 'D:\SkillPackages\PLC-Input-Audit'
 ~~~
 
-打包脚本从仓库的 skills/audit-plc-input-usage 读取技能，分发包携带公开示例和脚本。接收者解压外层 ZIP 后，上传其中的 audit-plc-input-usage.zip，并按包内 README 配置自己的 TIA V20 MCP EXE。只在接收机器缺少用户配置时初始化。已有配置可以直接沿用，也可以单次指定外部 JSON。客户端导入、访问本地文件及调用 stdio MCP 的能力须在接收环境验证。
+打包脚本从仓库的 skills/audit-plc-io-usage 读取技能，分发包携带公开示例和脚本。接收者解压外层 ZIP 后，上传其中的 audit-plc-io-usage.zip，并按包内 README 配置自己的 TIA V20 MCP EXE。只在接收机器缺少用户配置时初始化。已有配置可以直接沿用，也可以单次指定外部 JSON。客户端导入、访问本地文件及调用 stdio MCP 的能力须在接收环境验证。

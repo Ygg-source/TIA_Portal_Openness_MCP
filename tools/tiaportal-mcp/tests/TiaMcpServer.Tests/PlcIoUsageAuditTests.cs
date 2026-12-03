@@ -8,7 +8,7 @@ using TiaMcpServer.Siemens;
 
 namespace TiaMcpServer.Tests
 {
-    internal static class PlcInputUsageAuditTests
+    internal static class PlcIoUsageAuditTests
     {
         internal static void Run(Action<bool, string> check)
         {
@@ -71,11 +71,11 @@ namespace TiaMcpServer.Tests
             var partial = audit.Summarize(new[] { used }, new[] { "export refused" }, true, false);
             check(!partial["complete"]!.GetValue<bool>() && Status(Row(partial, "Used")) == "INCOMPLETE",
                 "I audit: incomplete absolute scan rules out PASS");
-            check(PlcInputUsageAudit.IsMetadata("DefinedBy", "Read") && PlcInputUsageAudit.IsMetadata("UsedBy", "Declaration")
-                && !PlcInputUsageAudit.IsMetadata("UsedBy", "ReadAndSymbol"), "I audit: separate metadata from executable uses");
+            check(PlcIoUsageAudit.IsMetadata("DefinedBy", "Read") && PlcIoUsageAudit.IsMetadata("UsedBy", "Declaration")
+                && !PlcIoUsageAudit.IsMetadata("UsedBy", "ReadAndSymbol"), "I audit: separate metadata from executable uses");
 
             var large = Enumerable.Range(0, 5101).Select(i => Point($"Tag{i}", $"%I{i}.0"));
-            var largeReport = Report(new PlcInputUsageAudit(new[] { "%I0.0..%I5100.7" }, false, null, true, "FB", 81, "LAD"), large.ToArray());
+            var largeReport = Report(new PlcIoUsageAudit(new[] { "%I0.0..%I5100.7" }, false, null, true, "FB", 81, "LAD"), large.ToArray());
             check(largeReport["rangeTagCount"]!.GetValue<int>() == 5101 && largeReport["unusedCount"]!.GetValue<int>() == 5101
                 && largeReport["checkedInputCount"]!.GetValue<int>() == 0 && largeReport["points"]!.AsArray().Count == 0,
                 "I audit: full inventory above the GetPlcTags result cap");
@@ -91,7 +91,7 @@ namespace TiaMcpServer.Tests
             CheckSafetyAndCounts(check);
             CheckFixedExclusions(check);
             CheckStatementList(check);
-            check(ToolSafety.Classify("AuditPlcInputUsage").ReadOnly, "I audit: read-only policy");
+            check(ToolSafety.Classify("AuditPlcIoUsage").ReadOnly, "I audit: read-only policy");
         }
 
         private static void CheckUnusedAndComments(Action<bool, string> check)
@@ -344,7 +344,7 @@ namespace TiaMcpServer.Tests
                     + Wire("""<IdentCon UId="21"/>""", Name(24, "operand")) + string.Concat(wires) + "</Wires></FlgNet>";
                 return PlcInputSimaticMl.Scan(XDocument.Parse("<Document>" + Unit(body) + "</Document>"), new List<string>()).Single();
             }
-            JsonObject Assess(PlcInputXmlUse use, PlcInputUsageAudit audit)
+            JsonObject Assess(PlcInputXmlUse use, PlcIoUsageAudit audit)
             {
                 var reference = Ref("FB", 81, "LAD", use.Access);
                 reference.Origin = "simaticML";
@@ -489,8 +489,8 @@ namespace TiaMcpServer.Tests
         {
             var blocks = new[] { ("LAD", false), ("F_LAD", false), ("F_FBD", false), ("F_DB", false),
                 ("F_CALL", false), ("SCL", true), ("Undef", false) };
-            var kinds = blocks.Select(b => PlcInputUsageAudit.ClassifyProgram(b.Item1, b.Item2)).ToArray();
-            var exports = kinds.Where(kind => PlcInputUsageAudit.CanExport(kind, true)).ToList();
+            var kinds = blocks.Select(b => PlcIoUsageAudit.ClassifyProgram(b.Item1, b.Item2)).ToArray();
+            var exports = kinds.Where(kind => PlcIoUsageAudit.CanExport(kind, true)).ToList();
             check(exports.SequenceEqual(new[] { PlcInputProgramKind.Standard }) && kinds[6] == PlcInputProgramKind.Unknown,
                 "I audit: only standard code can reach export, including standard code on an F-CPU");
             var used = Point("Mixed", "%I0.0", Ref("FC", 7, "GRAPH", "RW"), Ref("FC", 7, "GRAPH", "Read"));
@@ -520,7 +520,7 @@ namespace TiaMcpServer.Tests
             report = Report(AuditRules(null, null, null, pins: false), Point("Used", "%I0.0", Ref("FB", 81, "LAD", "Read")));
             check(report["passCount"]!.GetValue<int>() == 1 && report["notEvaluatedCount"]!.GetValue<int>() == 0,
                 "I audit: a used tag with comments passes even with all optional rules disabled");
-            var skipAudit = new PlcInputUsageAudit(new[] { "%I0.0" }, false, null, false, "FB", 81, "LAD",
+            var skipAudit = new PlcIoUsageAudit(new[] { "%I0.0" }, false, null, false, "FB", 81, "LAD",
                 skipFbNumbers: new[] { 8, 81 }, skipFbNames: new[] { "Named FB", "AnotherFB" });
             check(skipAudit.SkipBlock("FB", 81, "Different") && skipAudit.SkipBlock("FB", 900, "named fb")
                 && skipAudit.SkipBlock("FB", 901, "AnotherFB") && !skipAudit.SkipBlock("FC", 81, "Named FB")
@@ -529,23 +529,23 @@ namespace TiaMcpServer.Tests
 
         private static void CheckFixedExclusions(Action<bool, string> check)
         {
-            var protectedBlock = PlcInputUsageAudit.ClassifyProgram("LAD", false, "FB", knowHowProtected: true);
-            var failedProtection = PlcInputUsageAudit.ClassifyProgram("LAD", false, "FB", knowHowProtected: null);
-            var proDiagFb = PlcInputUsageAudit.ClassifyProgram("ProDiag", false, "FB");
-            var proDiagOb = PlcInputUsageAudit.ClassifyProgram("ProDiag_OB", false, "OB");
-            var system = PlcInputUsageAudit.ClassifyProgram("LAD", false, "FB", systemBlock: true);
-            var safety = PlcInputUsageAudit.ClassifyProgram("F_LAD", false, "FB");
+            var protectedBlock = PlcIoUsageAudit.ClassifyProgram("LAD", false, "FB", knowHowProtected: true);
+            var failedProtection = PlcIoUsageAudit.ClassifyProgram("LAD", false, "FB", knowHowProtected: null);
+            var proDiagFb = PlcIoUsageAudit.ClassifyProgram("ProDiag", false, "FB");
+            var proDiagOb = PlcIoUsageAudit.ClassifyProgram("ProDiag_OB", false, "OB");
+            var system = PlcIoUsageAudit.ClassifyProgram("LAD", false, "FB", systemBlock: true);
+            var safety = PlcIoUsageAudit.ClassifyProgram("F_LAD", false, "FB");
             check(protectedBlock == PlcInputProgramKind.Protected && failedProtection == PlcInputProgramKind.Unknown
-                && !PlcInputUsageAudit.CanExport(protectedBlock, true) && !PlcInputUsageAudit.CanExport(failedProtection, true),
+                && !PlcIoUsageAudit.CanExport(protectedBlock, true) && !PlcIoUsageAudit.CanExport(failedProtection, true),
                 "I audit: know-how protected blocks and failed protection reads are excluded before export");
             check(proDiagFb == PlcInputProgramKind.ProDiag && proDiagOb == PlcInputProgramKind.ProDiag
-                && !PlcInputUsageAudit.CanExport(proDiagFb, true) && !PlcInputUsageAudit.CanExport(proDiagOb, true)
-                && PlcInputUsageAudit.ClassifyProgram("ProDiag", false, "OB") == PlcInputProgramKind.Unknown
+                && !PlcIoUsageAudit.CanExport(proDiagFb, true) && !PlcIoUsageAudit.CanExport(proDiagOb, true)
+                && PlcIoUsageAudit.ClassifyProgram("ProDiag", false, "OB") == PlcInputProgramKind.Unknown
                 && new[] { ("LAD", "FB"), ("SCL", "OB"), ("S7_PDIAG", "FB") }.All(b =>
-                    PlcInputUsageAudit.CanExport(PlcInputUsageAudit.ClassifyProgram(b.Item1, false, b.Item2), true)),
+                    PlcIoUsageAudit.CanExport(PlcIoUsageAudit.ClassifyProgram(b.Item1, false, b.Item2), true)),
                 "I audit: exact V20 ProDiag language and FB/OB identity, keep ordinary blocks and S7_PDIAG");
-            check(system == PlcInputProgramKind.System && !PlcInputUsageAudit.CanExport(system, true)
-                && safety == PlcInputProgramKind.Safety && !PlcInputUsageAudit.CanExport(safety, true),
+            check(system == PlcInputProgramKind.System && !PlcIoUsageAudit.CanExport(system, true)
+                && safety == PlcInputProgramKind.Safety && !PlcIoUsageAudit.CanExport(safety, true),
                 "I audit: system group membership and safety programs prevent export");
 
             var filtered = Point("Filtered", "%I0.0");
@@ -554,10 +554,10 @@ namespace TiaMcpServer.Tests
             var excludedUse = Ref("FB", 82, "SCL", "Write");
             excludedUse.BlockPath = "Technology objects/Axis";
             foreach (var kind in new[] { protectedBlock, proDiagFb, proDiagOb, system, PlcInputProgramKind.TechnologyObject })
-                PlcInputUsageAudit.AddNativeProgramUse(filtered, excludedUse, kind, false);
-            PlcInputUsageAudit.AddNativeProgramUse(mixed, excludedUse, PlcInputProgramKind.TechnologyObject, false);
-            PlcInputUsageAudit.AddNativeProgramUse(mixed, Ref("FB", 81, "LAD", "Read"), PlcInputProgramKind.Standard, false);
-            PlcInputUsageAudit.AddNativeProgramUse(unknown, excludedUse, PlcInputProgramKind.Unknown, false);
+                PlcIoUsageAudit.AddNativeProgramUse(filtered, excludedUse, kind, false);
+            PlcIoUsageAudit.AddNativeProgramUse(mixed, excludedUse, PlcInputProgramKind.TechnologyObject, false);
+            PlcIoUsageAudit.AddNativeProgramUse(mixed, Ref("FB", 81, "LAD", "Read"), PlcInputProgramKind.Standard, false);
+            PlcIoUsageAudit.AddNativeProgramUse(unknown, excludedUse, PlcInputProgramKind.Unknown, false);
             var report = Report(Audit(), filtered, mixed, unknown);
             check(report["unusedCount"]!.GetValue<int>() == 1 && report["points"]!.AsArray().Count == 2
                 && filtered.ReferencesComplete && filtered.ReferenceIssues.Count == 0
@@ -643,9 +643,9 @@ namespace TiaMcpServer.Tests
                 && !partial[0].NetworkScanComplete, "I audit: incomplete STL indirect, pointer, unknown instruction and unsupported XML");
         }
 
-        private static PlcInputUsageAudit AuditRules(string? type, int? number, string? name, bool pins = true,
+        private static PlcIoUsageAudit AuditRules(string? type, int? number, string? name, bool pins = true,
             bool caller = false, bool graph = false)
-            => new PlcInputUsageAudit(new[] { "%I0.0..%I2.7" }, false, null, caller, "FB", 81, "LAD",
+            => new PlcIoUsageAudit(new[] { "%I0.0..%I2.7" }, false, null, caller, "FB", 81, "LAD",
                 pins, type, number, name, graph);
 
         private static void ScanAbsolute(Action<bool, string> check)
@@ -696,7 +696,7 @@ namespace TiaMcpServer.Tests
             xml.Origin = "simaticML";
             xml.Location = uses[0].Site;
             var symbolic = Ref("FB", 81, "LAD", "ReadAndSymbol");
-            check(PlcInputUsageAudit.DistinctReferences(new[] { native, xml, symbolic }).SequenceEqual(new[] { xml, symbolic }),
+            check(PlcIoUsageAudit.DistinctReferences(new[] { native, xml, symbolic }).SequenceEqual(new[] { xml, symbolic }),
                 "I audit: reconcile the same native/XML absolute site without dropping a symbolic use");
             issues.Clear();
             PlcInputSimaticMl.Scan(XDocument.Parse("<Document>" + Unit("<Graph/>") + "</Document>"), issues);
@@ -769,8 +769,8 @@ namespace TiaMcpServer.Tests
 
         private static void CheckAllowedUsages(Action<bool, string> check)
         {
-            PlcInputUsageAudit WithPairs(params PlcInputAllowedUsage[] pairs)
-                => new PlcInputUsageAudit(new[] { "%I0.0" }, false, null, false, "", 0, "", allowedUsages: pairs);
+            PlcIoUsageAudit WithPairs(params PlcInputAllowedUsage[] pairs)
+                => new PlcIoUsageAudit(new[] { "%I0.0" }, false, null, false, "", 0, "", allowedUsages: pairs);
             var firstPair = new PlcInputAllowedUsage
             {
                 FbReadOnly = new PlcInputAuditCallerRule { Enabled = true, TargetBlockType = "FB", TargetBlockNumber = 81, TargetLanguage = "LAD" },
@@ -833,9 +833,9 @@ namespace TiaMcpServer.Tests
             check(issues.Count == 0 && uses.Select(u => u.Span.Canonical).SequenceEqual(new[] { "%QW0", "%Q0.0" }),
                 "I/O audit: XML output area and Q tokens respect the requested areas");
 
-            var audit = new PlcInputUsageAudit(new[] { "%I0.0", "%Q0.0" }, false, null, true, "FB", 81, "LAD",
+            var audit = new PlcIoUsageAudit(new[] { "%I0.0", "%Q0.0" }, false, null, true, "FB", 81, "LAD",
                 true, "FC", 20, "Target", graphEnabled: true);
-            var paired = new PlcInputUsageAudit(new[] { "%Q0.0" }, false, null, false, "", 0, "", allowedUsages: new[]
+            var paired = new PlcIoUsageAudit(new[] { "%Q0.0" }, false, null, false, "", 0, "", allowedUsages: new[]
             {
                 new PlcInputAllowedUsage
                 {
@@ -878,8 +878,8 @@ namespace TiaMcpServer.Tests
         private static string Unit(string body)
             => "<SW.Blocks.CompileUnit><AttributeList><NetworkSource>" + body + "</NetworkSource></AttributeList></SW.Blocks.CompileUnit>";
 
-        private static PlcInputUsageAudit Audit(bool comment = true, bool block = true)
-            => new PlcInputUsageAudit(new[] { "%I0.0..%I1.7", "%IB1..%IB2", "%IB12" }, comment,
+        private static PlcIoUsageAudit Audit(bool comment = true, bool block = true)
+            => new PlcIoUsageAudit(new[] { "%I0.0..%I1.7", "%IB1..%IB2", "%IB12" }, comment,
                 new[] { "气缸", "zylinder" }, block, "FB", 81, "LAD");
 
         private static PlcInputSpan Span(string address)
@@ -900,7 +900,7 @@ namespace TiaMcpServer.Tests
                 Language = language, Access = access, Location = "NW1",
             };
 
-        private static JsonObject Report(PlcInputUsageAudit audit, params PlcInputAuditPoint[] points)
+        private static JsonObject Report(PlcIoUsageAudit audit, params PlcInputAuditPoint[] points)
             {
             foreach (var point in points) point.Comment = (JsonObject)point.Comment.DeepClone();
             return audit.Summarize(points, Array.Empty<string>(), true, true);

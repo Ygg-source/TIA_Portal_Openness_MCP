@@ -3,6 +3,7 @@ using System.Collections;
 using System.Collections.Generic;
 using System.Linq;
 using TiaMcpServer.ModelContextProtocol;
+using TiaMcpServer.Siemens;
 
 namespace TiaMcpServer.Tests
 {
@@ -30,6 +31,7 @@ namespace TiaMcpServer.Tests
             RunValueNormalization(check);
             RunItemReading(check);
             RunTagTableWalk(check);
+            RunIoBindings(check);
             RunCollectionEnumeration(check);
             RunOutcome(check);
         }
@@ -189,6 +191,125 @@ namespace TiaMcpServer.Tests
                 "an enumeration that breaks half way reports why instead of passing as complete");
         }
 
+        private static void RunIoBindings(Action<bool, string> check)
+        {
+            var plc = new PlcIoHmiAudit.PlcEndpoint
+            {
+                Software = "PLC_A", Station = "Station_A", Cpu = "CPU",
+                ReadAddresses = () => new[] { "10.0.0.1" },
+            };
+            var other = new PlcIoHmiAudit.PlcEndpoint
+            {
+                Software = "PLC_B", Station = "Station_B", Cpu = "CPU",
+                ReadAddresses = () => new[] { "10.0.0.2" },
+            };
+            var plcs = new[] { plc, other };
+            var symbols = new[]
+            {
+                (Name: "Light_Output", Address: (string?)"%Q2501.7"),
+                (Name: "Duplicate", Address: (string?)"%Q2501.7"),
+                (Name: "Duplicate", Address: (string?)"%Q2501.6"),
+            }.ToLookup(t => t.Name, t => t.Address, StringComparer.OrdinalIgnoreCase);
+            var audit = new PlcIoUsageAudit(new[] { "%Q2501.7" }, true, null, true, "FB", 81, "LAD",
+                graphEnabled: true);
+            var table = new FakeTagTable("Lights");
+            var middle = new FakeTagTableGroup("Electrical", new[] { table });
+            var root = new FakeTagTableGroup("Machine", Array.Empty<FakeTagTable>(), new[] { middle });
+            var hmi = new FakeUnifiedHmi(Array.Empty<FakeTagTable>(), new[] { root })
+            {
+                Connections = new[]
+                {
+                    new { Name = "ByIP", Partner = "", Station = "", InitialAddress = "HostAddress=10.0.0.2;PlcAddress=10.0.0.1;" },
+                    new { Name = "Mine", Partner = "CPU", Station = "Station_A", InitialAddress = "" },
+                    new { Name = "Other", Partner = "CPU", Station = "Station_B", InitialAddress = "" },
+                    new { Name = "Ambiguous", Partner = "CPU", Station = "", InitialAddress = "" },
+                },
+            };
+            FakeAttributeHolder Tag(string name, string connection, string? address, string? symbol = null, string? owner = null)
+                => new FakeAttributeHolder(name, new Dictionary<string, object?>
+                {
+                    ["Connection"] = connection, ["Address"] = address, ["PlcTag"] = symbol, ["PlcName"] = owner,
+                    ["AccessMode"] = address != null && symbol == null ? "AbsoluteAccess" : "SymbolicAccess",
+                });
+            table.Tags.Add(Tag("Absolute", "ByIP", " qX02501 . 7 "));
+            table.Tags.Add(Tag("Symbolic", "Mine", null, "\"Light_Output\"", "PLC_A"));
+            table.Tags.Add(Tag("OtherPlcSameSymbol", "Other", "%Q2501.7", "Light_Output"));
+            table.Tags.Add(Tag("Neighbor", "Mine", "%Q2501.6"));
+            table.Tags.Add(Tag("Byte", "Mine", "%QB2501"));
+
+            PlcIoHmiAudit Scan()
+            {
+                var scan = new PlcIoHmiAudit();
+                scan.ScanSoftware(hmi, "Panel/Runtime", false, plcs, plc, true, symbols, true, audit);
+                return scan;
+            }
+
+            var found = Scan();
+            PlcInputSpan.TryParse("%Q2501.7", out var lightSpan);
+            var light = new PlcInputAuditPoint { Name = "Light_Output", Table = "Outputs", Address = "%Q2501.7", Span = lightSpan };
+            var report = audit.Summarize(new[] { light }, Array.Empty<string>(), true, true, hmi: found);
+            var point = report["points"]!.AsArray().Single(p => p!["address"]!.ToString() == "%Q2501.7")!;
+            var bindings = point["hmiBindings"]!.AsArray();
+            check(found.Complete && found.Status == "FOUND" && bindings.Count == 2
+                && bindings.Select(b => b!["bindingKind"]!.ToString()).SequenceEqual(new[] { "absoluteAddress", "plcSymbol" })
+                && bindings.All(b => b!["tagTablePath"]!.ToString() == "Machine/Electrical/Lights"),
+                "HMI audit: recursive scan resolves exact normalized addresses and symbols through the actual PLC endpoint");
+            check(point["name"]!.ToString() == light.Name && point["status"]!.ToString() == "UNUSED"
+                && point["references"]!.AsArray().Count == 0 && point["graphLocations"]!.AsArray().Count == 0
+                && point["graphDirectUseStatus"]!.ToString() == "UNUSED" && report["unusedCount"]!.GetValue<int>() == 2
+                && report["absoluteOnlyCount"]!.GetValue<int>() == 0,
+                "HMI-only point remains visible without becoming a PLC or GRAPH use");
+
+            table.Tags.Add(Tag("UnknownConnection", "Ambiguous", "%Q2501.7"));
+            table.Tags.Add(Tag("UnknownSymbol", "Mine", null, "Missing"));
+            table.Tags.Add(Tag("DuplicateSymbol", "Mine", null, "Duplicate"));
+            table.Tags.Add(Tag("ConflictingAddress", "Mine", "%Q2501.6", "Light_Output"));
+            table.Tags.Add(Tag("ConflictingOwner", "Mine", "%Q2501.7", owner: "PLC_B"));
+            table.Tags.Add(new FakeAttributeHolder("UnreadableAddress", new Dictionary<string, object?>
+            {
+                ["Connection"] = "Mine", ["PlcTag"] = null, ["PlcName"] = null,
+            }));
+            var partial = Scan();
+            var incomplete = audit.Summarize(Array.Empty<PlcInputAuditPoint>(), Array.Empty<string>(), true, false, hmi: partial);
+            var completePlc = audit.Summarize(Array.Empty<PlcInputAuditPoint>(), Array.Empty<string>(), true, true, hmi: partial);
+            var summary = partial.ToJson();
+            check(!partial.Complete && summary["unresolvedBindingCount"]!.GetValue<int>() == 6
+                && summary["matchedBindingCount"]!.GetValue<int>() == 3
+                && summary["issues"]!.AsArray().Select(i => i!["code"]!.ToString()).ToHashSet().SetEquals(
+                    new[] { "CONNECTION_UNRESOLVED", "PLC_SYMBOL_UNRESOLVED", "ADDRESS_AMBIGUOUS", "TAG_ATTRIBUTE_READ_FAILED" }),
+                "HMI audit: ambiguous PLC, symbols, addresses and failed getters retain their causes and known matches");
+            check(!incomplete["plcProgramComplete"]!.GetValue<bool>() && !completePlc["complete"]!.GetValue<bool>()
+                && completePlc["plcProgramComplete"]!.GetValue<bool>()
+                && incomplete["points"]![0]!["status"]!.ToString() == "INCOMPLETE",
+                "PLC program and HMI completeness remain independent");
+
+            table.Tags.Clear();
+            check(Scan().Status == "NOT_FOUND" && new PlcIoHmiAudit().Status == "NO_SUPPORTED_HMI",
+                "HMI audit distinguishes an empty supported HMI scan from an empty software inventory");
+            var broken = new PlcIoHmiAudit();
+            broken.ScanSoftware(new FakeThrowingNameItem(), "BrokenPanel", false, plcs, plc, true, symbols, true, audit);
+            check(broken.Status == "INCOMPLETE" && broken.ToJson()["failedSoftwareCount"]!.GetValue<int>() == 1
+                && broken.ToJson()["issues"]![0]!["reason"]!.ToString().Contains("underlying object is gone"),
+                "HMI software identity failures appear with their original cause");
+
+            var classicTag = new FakeAttributeHolder("ClassicLight", new Dictionary<string, object?>
+            {
+                ["Connection"] = new { Name = "ClassicLink" }, ["LogicalAddress"] = "%Q2501.7",
+            });
+            var classicTable = new FakeTagTable("Lights") { Tags = new List<object> { classicTag } };
+            var classic = new
+            {
+                Name = "Classic",
+                TagFolder = new { TagTables = new[] { classicTable }, DefaultTagTable = classicTable },
+                Connections = new[] { new FakeAttributeHolder("ClassicLink",
+                    new Dictionary<string, object?> { ["PartnerAddress"] = "10.0.0.1" }) },
+            };
+            var classicScan = new PlcIoHmiAudit();
+            classicScan.ScanSoftware(classic, "Classic/Runtime", true, plcs, plc, true, symbols, true, audit);
+            check(classicScan.Status == "FOUND" && classicScan.ToJson()["matchedBindingCount"]!.GetValue<int>() == 1,
+                "HMI audit reads exposed Classic dynamic attributes and visits the default table once");
+        }
+
         private static void RunOutcome(Action<bool, string> check)
         {
             check(HmiDetailRead.IsSuccess(readCount: 9, failedCount: 0), "a clean read is a success");
@@ -225,6 +346,7 @@ namespace TiaMcpServer.Tests
                 _values = values;
             }
             public string Name { get; }
+            public IList<object?> GetAttributes(IEnumerable<string> names) => names.Select(GetAttribute).ToList();
             public object? GetAttribute(string name)
             {
                 if (!_values.TryGetValue(name, out var v))
@@ -277,6 +399,8 @@ namespace TiaMcpServer.Tests
             }
             public IEnumerable<FakeTagTable> TagTables { get; }
             public IEnumerable<FakeTagTableGroup> TagTableGroups { get; }
+            public string Name => "Panel";
+            public IEnumerable<object> Connections { get; set; } = Array.Empty<object>();
         }
 
         private sealed class FakeUnifiedHmiBrokenGroups

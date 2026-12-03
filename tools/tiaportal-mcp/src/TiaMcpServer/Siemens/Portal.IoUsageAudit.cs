@@ -1,6 +1,9 @@
 using Siemens.Engineering;
 using Siemens.Engineering.CrossReference;
+using Siemens.Engineering.Hmi;
+using Siemens.Engineering.HmiUnified;
 using Siemens.Engineering.HW;
+using Siemens.Engineering.HW.Features;
 using Siemens.Engineering.Safety;
 using Siemens.Engineering.SW;
 using Siemens.Engineering.SW.Blocks;
@@ -11,6 +14,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Net;
 using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
 using System.Xml;
@@ -44,13 +48,15 @@ namespace TiaMcpServer.Siemens
             };
         }
 
-        internal JsonObject AuditPlcInputUsage(string softwarePath, PlcInputUsageAudit audit)
+        internal JsonObject AuditPlcIoUsage(string softwarePath, PlcIoUsageAudit audit)
         {
-            const string tool = "AuditPlcInputUsage";
+            const string tool = "AuditPlcIoUsage";
             var plc = RequirePlc(tool, softwarePath);
             var cpu = GetSoftwareContainer(softwarePath)?.Parent as DeviceItem;
             var warnings = new List<string>();
             var inventoryComplete = true;
+            var symbolInventoryComplete = true;
+            var symbols = new List<(string Name, string? Address)>();
             var points = new List<PlcInputAuditPoint>();
             var tables = new List<(PlcTagTable Table, string Path)>();
             var blocks = new Dictionary<PlcBlock, InputAuditBlock>();
@@ -69,7 +75,7 @@ namespace TiaMcpServer.Siemens
                 {
                     Path = group, Unit = unit, Type = block.GetType().Name,
                     Kind = block is TechnologicalInstanceDB ? PlcInputProgramKind.TechnologyObject
-                        : PlcInputUsageAudit.ClassifyProgram(null, safetyUnit, systemBlock: systemBlock),
+                        : PlcIoUsageAudit.ClassifyProgram(null, safetyUnit, systemBlock: systemBlock),
                 };
                 blocks.Add(block, metadata);
                 try
@@ -78,7 +84,7 @@ namespace TiaMcpServer.Siemens
                     if (metadata.Kind == PlcInputProgramKind.Unknown)
                     {
                         language = block.ProgrammingLanguage.ToString();
-                        metadata.Kind = PlcInputUsageAudit.ClassifyProgram(language, false, metadata.Type);
+                        metadata.Kind = PlcIoUsageAudit.ClassifyProgram(language, false, metadata.Type);
                     }
                     metadata.Name = block.Name;
                     metadata.Path += "/" + metadata.Name;
@@ -87,7 +93,7 @@ namespace TiaMcpServer.Siemens
                         blockPaths.Add(($"{actualGroup}/{metadata.Name}", block));
                     if (metadata.Kind is PlcInputProgramKind.Safety or PlcInputProgramKind.TechnologyObject) return;
                     if (metadata.Kind is not (PlcInputProgramKind.System or PlcInputProgramKind.ProDiag))
-                        metadata.Kind = PlcInputUsageAudit.ClassifyProgram(language, false,
+                        metadata.Kind = PlcIoUsageAudit.ClassifyProgram(language, false,
                             metadata.Type, knowHowProtected: block.IsKnowHowProtected);
                     metadata.Number = block.Number;
                     metadata.Namespace = block.Namespace ?? "";
@@ -135,6 +141,7 @@ namespace TiaMcpServer.Siemens
                 catch (Exception ex) when (!PortalFailureClassifier.IsPortalProcessLost(ex))
                 {
                     inventoryComplete = false;
+                    symbolInventoryComplete = false;
                     warnings.Add($"{prefix}: tag-table enumeration failed: {ex.Message}");
                 }
                 try
@@ -190,6 +197,7 @@ namespace TiaMcpServer.Siemens
                         var identity = identities.Count;
                         identities.Add(null);
                         var address = tag.LogicalAddress;
+                        symbols.Add((name, address?.Trim()));
                         if (address == null || !PlcInputSpan.LooksLikeIoAddress(address.TrimStart())) continue;
                         var isOutput = PlcInputSpan.IsOutputAddress(address.TrimStart());
                         if (isOutput) hasOutput = true;
@@ -242,6 +250,7 @@ namespace TiaMcpServer.Siemens
                 catch (Exception ex) when (!PortalFailureClassifier.IsPortalProcessLost(ex))
                 {
                     inventoryComplete = false;
+                    symbolInventoryComplete = false;
                     warnings.Add($"{tablePath}: tag enumeration failed: {ex.Message}");
                 }
                 if (hasInput) inputTables++;
@@ -265,7 +274,7 @@ namespace TiaMcpServer.Siemens
             var nativeByBlock = points.SelectMany(point => point.References).ToLookup(r => r.BlockPath);
             var untagged = new Dictionary<PlcInputSpan, PlcInputAuditPoint>();
             var callReferences = new List<(PlcInputAuditReference Reference, bool ResolveAccess)>();
-            var temp = Path.Combine(Path.GetTempPath(), "tia-input-audit-" + Guid.NewGuid().ToString("N"));
+            var temp = Path.Combine(Path.GetTempPath(), "tia-io-audit-" + Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(temp);
             var file = new FileInfo(Path.Combine(temp, "block.xml"));
             var skippedCallees = blocks.Where(p => p.Value.Skipped).ToDictionary(p => p.Value, p => p.Key);
@@ -311,7 +320,7 @@ namespace TiaMcpServer.Siemens
 
             try
             {
-                foreach (var (block, metadata) in blocks.Where(p => !p.Value.Skipped && PlcInputUsageAudit.CanExport(p.Value.Kind, p.Key is CodeBlock))
+                foreach (var (block, metadata) in blocks.Where(p => !p.Value.Skipped && PlcIoUsageAudit.CanExport(p.Value.Kind, p.Key is CodeBlock))
                     .Select(p => (p.Key, p.Value)))
                 {
                     var path = metadata.Path;
@@ -345,7 +354,7 @@ namespace TiaMcpServer.Siemens
                         {
                             xmlUnsupported++;
                             var incomplete = metadata.IdentityJson();
-                            incomplete["issues"] = PlcInputUsageAudit.Strings(issues.Distinct());
+                            incomplete["issues"] = PlcIoUsageAudit.Strings(issues.Distinct());
                             incompleteBlocks.Add(incomplete);
                             warnings.Add($"{path}: {string.Join("; ", issues.Distinct())}.");
                         }
@@ -378,7 +387,7 @@ namespace TiaMcpServer.Siemens
                                 if (candidates.Count == 0) continue;
                                 var native = nativeUses[(path, name.ToUpperInvariant())]
                                     .Where(r => (r.Reference.Network == match.Network || r.Reference.Network == null)
-                                        && (PlcInputUsageAudit.NativeSymbolMatches(r.Reference.Symbol, symbol)
+                                        && (PlcIoUsageAudit.NativeSymbolMatches(r.Reference.Symbol, symbol)
                                             || (symbol.Length == 1 && r.Reference.Network == match.Network && string.IsNullOrEmpty(r.Reference.Symbol))))
                                     .ToList();
                                 owners = native.Select(n => n.Point).Distinct().ToList();
@@ -451,8 +460,10 @@ namespace TiaMcpServer.Siemens
 
             var cpuModel = ReadInputAuditCpuAttribute(cpu, "TypeName", warnings);
             var orderNumber = ReadInputAuditCpuAttribute(cpu, "OrderNumber", warnings);
+            var hmi = ReadIoHmiBindings(plc, audit, symbols.ToLookup(t => t.Name, t => t.Address,
+                StringComparer.OrdinalIgnoreCase), symbolInventoryComplete && unitFailure == null);
             var report = audit.Summarize(points.Concat(untagged.Values), warnings, inventoryComplete,
-                xmlFailures == 0 && xmlUnsupported == 0, graphScanComplete: graphFailures == 0);
+                xmlFailures == 0 && xmlUnsupported == 0, graphScanComplete: graphFailures == 0, hmi: hmi);
             report["projectName"] = _project?.Name;
             report["plcName"] = plc.Name;
             report["softwarePath"] = softwarePath;
@@ -463,7 +474,7 @@ namespace TiaMcpServer.Siemens
             report["inputTagTableCount"] = inputTables;
             report["outputTagTableCount"] = outputTables;
             report["safetySkippedBlockCount"] = blocks.Values.Count(b => b.Kind == PlcInputProgramKind.Safety);
-            report["softwareUnits"] = PlcInputUsageAudit.Strings(units.Select(u => u.Name));
+            report["softwareUnits"] = PlcIoUsageAudit.Strings(units.Select(u => u.Name));
             report["coverage"] = new JsonObject
             {
                 ["inventoryComplete"] = inventoryComplete, ["nativeTagQueries"] = nativeQueries,
@@ -478,6 +489,112 @@ namespace TiaMcpServer.Siemens
                 ["skippedFbBlocks"] = skippedBlocks,
             };
             return report;
+        }
+
+        private PlcIoHmiAudit ReadIoHmiBindings(PlcSoftware selected, PlcIoUsageAudit audit,
+            ILookup<string, string?> symbols, bool symbolsComplete)
+        {
+            var hmi = new PlcIoHmiAudit();
+            var plcs = new List<PlcIoHmiAudit.PlcEndpoint>();
+            var software = new Dictionary<Software, string>();
+            var visitedDevices = new HashSet<Device>();
+            PlcIoHmiAudit.PlcEndpoint? selectedEndpoint = null;
+            var inventoryComplete = true;
+
+            void InventoryFailure(string path, Exception ex)
+            {
+                inventoryComplete = false;
+                hmi.Issue("SOFTWARE_INVENTORY_FAILED", path, ex.Message);
+            }
+
+            void Visit(DeviceItem item, string station, string parent)
+            {
+                var path = parent;
+                try
+                {
+                    path += "/" + item.Name;
+                    switch (item.GetService<SoftwareContainer>()?.Software)
+                    {
+                        case PlcSoftware plc:
+                            var endpoint = new PlcIoHmiAudit.PlcEndpoint
+                            {
+                                Software = plc.Name, Station = station, Cpu = item.Name,
+                                ReadAddresses = () => ReadIoPlcAddresses(item),
+                            };
+                            plcs.Add(endpoint);
+                            if (plc.Equals(selected)) selectedEndpoint = endpoint;
+                            break;
+                        case HmiTarget classic:
+                            if (!software.ContainsKey(classic)) software.Add(classic, path);
+                            break;
+                        case HmiSoftware unified:
+                            if (!software.ContainsKey(unified)) software.Add(unified, path);
+                            break;
+                    }
+                }
+                catch (Exception ex) when (!PortalFailureClassifier.IsPortalProcessLost(ex)) { InventoryFailure(path, ex); }
+
+                try
+                {
+                    foreach (var child in item.DeviceItems) Visit(child, station, path);
+                }
+                catch (Exception ex) when (!PortalFailureClassifier.IsPortalProcessLost(ex)) { InventoryFailure(path, ex); }
+            }
+
+            void VisitDevice(Device device)
+            {
+                if (!visitedDevices.Add(device)) return;
+                var station = "<device>";
+                try
+                {
+                    station = device.Name;
+                    foreach (var item in device.DeviceItems) Visit(item, station, station);
+                }
+                catch (Exception ex) when (!PortalFailureClassifier.IsPortalProcessLost(ex)) { InventoryFailure(station, ex); }
+            }
+
+            try
+            {
+                foreach (var device in EnumerateAllDevices()) VisitDevice(device);
+            }
+            catch (Exception ex) when (!PortalFailureClassifier.IsPortalProcessLost(ex)) { InventoryFailure("<project>", ex); }
+            try
+            {
+                var ungrouped = _project?.UngroupedDevicesGroup?.Devices;
+                if (ungrouped != null)
+                    foreach (var device in ungrouped) VisitDevice(device);
+            }
+            catch (Exception ex) when (!PortalFailureClassifier.IsPortalProcessLost(ex)) { InventoryFailure("<ungrouped devices>", ex); }
+
+            foreach (var entry in software)
+            {
+                try
+                {
+                    hmi.ScanSoftware(entry.Key, entry.Value, entry.Key is HmiTarget, plcs, selectedEndpoint,
+                        inventoryComplete, symbols, symbolsComplete, audit);
+                }
+                catch (Exception ex) when (!PortalFailureClassifier.IsPortalProcessLost(ex))
+                {
+                    hmi.Issue("HMI_SOFTWARE_READ_FAILED", entry.Value, ex.Message);
+                }
+            }
+            return hmi;
+        }
+
+        private static IReadOnlyCollection<string> ReadIoPlcAddresses(DeviceItem cpu)
+        {
+            var addresses = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var entry in TraverseDeviceItems(cpu, cpu.Name))
+            {
+                var network = entry.Item.GetService<NetworkInterface>();
+                if (network == null) continue;
+                foreach (var node in network.Nodes)
+                    if (IsIndustrialEthernetNode(node)
+                        && IPAddress.TryParse(node.GetAttribute("Address")?.ToString(), out var ip)
+                        && ip.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork)
+                        addresses.Add(ip.ToString());
+            }
+            return addresses;
         }
 
         private static bool ReadInputAuditSafetyRuntime(DeviceItem? cpu, IEnumerable<InputAuditBlock> blocks, List<string> warnings)
@@ -603,7 +720,7 @@ namespace TiaMcpServer.Siemens
             CrossReferenceFlattener.Flatten(result, point.Table!, out var truncation, out _,
                 (entry, rawReference, rawLocation) =>
                 {
-                    if (PlcInputUsageAudit.IsMetadata(entry.ReferenceType, entry.Access)) return;
+                    if (PlcIoUsageAudit.IsMetadata(entry.ReferenceType, entry.Access)) return;
                     var reference = (ReferenceObject)rawReference;
                     var location = rawLocation as Location;
                     var referencePath = (entry.ReferencePath ?? "").Replace('\\', '/').Trim('/');
@@ -622,7 +739,7 @@ namespace TiaMcpServer.Siemens
                         {
                             if (user is TechnologicalInstanceDB or TechnologicalParameter or TechnologicalInstanceDBGroup)
                             {
-                                PlcInputUsageAudit.AddNativeProgramUse(point, usage, PlcInputProgramKind.TechnologyObject, false);
+                                PlcIoUsageAudit.AddNativeProgramUse(point, usage, PlcInputProgramKind.TechnologyObject, false);
                                 return;
                             }
                             if (user is PlcSystemBlockGroup) return;
@@ -647,7 +764,7 @@ namespace TiaMcpServer.Siemens
                     }
                     if (userBlock == null || !blocks.TryGetValue(userBlock, out var block))
                     {
-                        PlcInputUsageAudit.AddNativeProgramUse(point, usage, PlcInputProgramKind.Unknown, false);
+                        PlcIoUsageAudit.AddNativeProgramUse(point, usage, PlcInputProgramKind.Unknown, false);
                         return;
                     }
                     if (block.Kind == PlcInputProgramKind.Standard && !block.Skipped)
@@ -672,7 +789,7 @@ namespace TiaMcpServer.Siemens
                             usage.Symbol = null;
                         }
                     }
-                    PlcInputUsageAudit.AddNativeProgramUse(point, usage, block.Kind, block.Skipped);
+                    PlcIoUsageAudit.AddNativeProgramUse(point, usage, block.Kind, block.Skipped);
                 });
             if (truncation != null) throw new InvalidOperationException(truncation);
         }
