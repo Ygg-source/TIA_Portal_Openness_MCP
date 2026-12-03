@@ -1,22 +1,44 @@
 {
   "schemaVersion": 1,
-  "plc": { "softwarePath": "" },
+  "plc": {
+    "softwarePath": ""
+  },
   "scope": {
     "inputRanges": [
-      { "start": "%I4000.0", "end": "%I4500.0" }
-    ]
+      {
+        "start": "%I4000.0",
+        "end": "%I5000.0"
+      },
+      {
+        "start": "%Q4000.0",
+        "end": "%Q5000.0"
+      }
+    ],
+    "skipFbBlocks": []
   },
   "checks": {
-    "commentExclusion": { "enabled": true, "keywords": ["气缸", "备用", "预留"] },
+    "commentExclusion": {
+      "enabled": true,
+      "keywords": ["气缸", "备用", "预留", "安全", "急停"]
+    },
     "fbReadOnly": {
       "enabled": true,
       "targetBlockType": "FB",
       "targetBlockNumber": 81,
       "targetLanguage": "LAD"
+    },
+    "callPinTarget": {
+      "enabled": false,
+      "targetBlockType": "",
+      "targetBlockNumber": null,
+      "targetBlockName": ""
+    },
+    "graphDirectUse": {
+      "enabled": true
     }
   },
   "report": {
-    "outputDirectory": "D:\\Users\\Administrator\\Desktop\\YGG\\TEMP",
-    "fileNamePrefix": "PLC_I点使用情况检查"
+    "outputDirectory": "",
+    "fileNamePrefix": "PLC_IO点使用情况检查"
   }
 }

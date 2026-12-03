@@ -1,30 +1,43 @@
 param(
     [Parameter(Mandatory)][string]$ResultPath,
-    [string]$ConfigPath = (Join-Path $env:USERPROFILE '.agents/skills/audit-plc-input-usage/config/audit-config.json')
+    [Parameter(Mandatory)][string]$ConfigPath,
+    [string]$ExpectedConfigSha256,
+    [string]$BlockInventoryPath
 )
 
 $ErrorActionPreference = 'Stop'
-$OutputEncoding = [Console]::OutputEncoding = [Console]::InputEncoding = [Text.UTF8Encoding]::new($false)
-$settings = (& (Join-Path $PSScriptRoot 'Read-AuditConfig.ps1') -Path $ConfigPath | ConvertFrom-Json).report
+$OutputEncoding = [Console]::OutputEncoding = [Console]::InputEncoding = [System.Text.UTF8Encoding]::new($false)
+$config = & (Join-Path $PSScriptRoot 'Read-AuditConfig.ps1') -Path $ConfigPath | ConvertFrom-Json
+if ($ExpectedConfigSha256 -and $config.configSha256 -ne $ExpectedConfigSha256) {
+    throw "审计后配置内容发生变化，请用同一份配置重新检查。$ConfigPath"
+}
 $result = Get-Content -Raw -LiteralPath $ResultPath | ConvertFrom-Json -AsHashtable -NoEnumerate
-if ($result.meta.truncated -or $result.meta.exportId -or $result.ok -eq $false) {
+if ($result.meta.truncated -or $result.meta.exportId -or $result.meta.success -eq $false -or $result.ok -eq $false) {
     throw '未取得完整的 PLC 检查响应，无法输出报告。'
 }
 $data = if ($null -ne $result.data) { $result.data } else { $result }
 
 $countLabels = [ordered]@{
-    usedCount = '已使用 I 点'
+    checkedInputCount = '检测 I/O 点总数'
     passCount = '合格'
     failCount = '不合格'
     unconfirmedCount = '无法确认'
-    excludedCount = '排除'
+    notEvaluatedCount = '未评价'
+    excludedCount = '注释排除'
+    unusedCount = '未使用'
 }
 foreach ($key in $countLabels.Keys) {
-    if ($data[$key] -isnot [long] -or $data[$key] -lt 0) { throw 'PLC 检查响应缺少有效统计。' }
+    if ($data[$key] -isnot [long] -or $data[$key] -lt 0) { throw "PLC 检查响应缺少有效统计。$key" }
 }
-if ($data.complete -isnot [bool] -or $data.configuration.fbRuleEnabled -isnot [bool] -or
-    $data.configuration.commentFilterEnabled -isnot [bool] -or $data.warnings -isnot [array] -or
-    $data.addressRanges -isnot [array] -or $data.addressRanges.Count -eq 0 -or $data.points -isnot [array]) {
+$countByStatus = [ordered]@{ PASS = 'passCount'; FAIL = 'failCount'; INCOMPLETE = 'unconfirmedCount'; NOT_EVALUATED = 'notEvaluatedCount' }
+if ($data.checkedInputCount -ne ($data.passCount + $data.failCount + $data.unconfirmedCount + $data.notEvaluatedCount)) {
+    throw '检测总数与综合结果统计不一致。'
+}
+if ($data.complete -isnot [bool] -or $data.addressRanges -isnot [array] -or
+    $data.addressRanges.Count -eq 0 -or $data.points -isnot [array] -or
+    $data.configuration.fbRuleEnabled -isnot [bool] -or
+    $data.configuration.callPinRuleEnabled -isnot [bool] -or
+    $data.configuration.graphTransitionRuleEnabled -isnot [bool]) {
     throw 'PLC 检查响应缺少完整结果。'
 }
 
@@ -32,122 +45,325 @@ function Html([string]$Value) {
     [Net.WebUtility]::HtmlEncode($Value)
 }
 
-$blockEnabled = $data.configuration.fbRuleEnabled
+$statusLabels = @{
+    PASS = @('合格', 'green')
+    FAIL = @('不合格', 'red')
+    INCOMPLETE = @('无法确认', 'yellow')
+    NOT_EVALUATED = @('未评价', 'gray')
+    DISABLED = @('未启用', 'gray')
+}
+function StatusBadge([string]$Status, [bool]$Enabled = $true) {
+    if (-not $Enabled) { $Status = 'DISABLED' }
+    $label, $color = $statusLabels[$Status]
+    if (-not $label) { throw 'PLC 检查响应含无法识别的结果。' }
+    '<span class="{0}">{1}</span>' -f $color, (Html $label)
+}
+
 $summary = switch -CaseSensitive ($data.overallStatus) {
-    'PASS'          { '已检查的 I 点均符合要求。' }
-    'FAIL'          { '发现不符合要求的 I 点。' }
-    'INCOMPLETE'    { '部分检查未完成，无法确认整体结果。' }
-    'UNUSED'        { '参与检查的范围内没有已使用的 I 点。' }
-    'NOT_EVALUATED' { '已统计 I 点使用情况。指定块只读检查未启用。' }
+    'PASS'          { '已检查的 I/O 点均合格。' }
+    'FAIL'          { '发现不合格的 I/O 点。' }
+    'INCOMPLETE'    { '本次覆盖不完整，无法确认整体结果。' }
+    'UNUSED'        { '检查范围内没有已使用的 I/O 点。' }
+    'NOT_EVALUATED' { '程序检查规则均未启用。' }
     default         { throw 'PLC 检查响应的总体结果无法识别。' }
 }
-if (-not $data.complete) { $summary = '部分检查未完成，无法确认整体结果。' }
-elseif (-not $blockEnabled -and $data.overallStatus -eq 'PASS') { $summary = '已统计 I 点使用情况。指定块只读检查未启用。' }
-if ($data.warnings.Count -gt 0) {
-    if ($data.complete -and $blockEnabled -and $data.overallStatus -eq 'PASS') { $summary = '检查有提示，请核实本次覆盖范围。' }
-    else { $summary += ' 检查有提示，请核实本次覆盖范围。' }
+if (-not $data.complete -and $data.overallStatus -cne 'INCOMPLETE') {
+    $summary += ' 本次覆盖不完整，部分用法无法确认。'
 }
 
-$blockLabel = if ($blockEnabled) {
-    $language = switch ($data.configuration.requiredLanguage) {
-        'LAD' { '梯形图' }
-        'FBD' { '功能块图' }
-        'SCL' { '结构化控制语言' }
-        'STL' { '语句表' }
-        default { $data.configuration.requiredLanguage }
+function Format-CoverageBlock($Block) {
+    $identity = if ($Block.blockType -cin 'FB', 'FC', 'OB' -and $Block.blockNumber -is [long]) {
+        '{0}{1}' -f $Block.blockType, $Block.blockNumber
+    } else { '程序块' }
+    if ($Block.blockName) { return "$identity $($Block.blockName)" }
+    $identity
+}
+
+$coverageHtml = if (-not $data.complete) {
+    $details = [ordered]@{
+        '程序块导出失败' = [Collections.Generic.List[string]]::new()
+        '程序块读取或解析失败' = [Collections.Generic.List[string]]::new()
+        '程序块读取状态无法确认' = [Collections.Generic.List[string]]::new()
     }
-    '指定块只读检查已启用（{0}{1}，{2}）。' -f $data.configuration.requiredBlockType, $data.configuration.requiredBlockNumber, $language
-} else { '指定块只读检查未启用。' }
-$commentLabel = if ($data.configuration.commentFilterEnabled) { '注释排除已启用。' } else { '注释排除未启用。' }
-$rangeLabel = Html ($data.addressRanges -join '、')
-$model = if ($data.plcModel) { Html $data.plcModel } else { '未读取到' }
-$order = if ($data.plcOrderNumber) { Html $data.plcOrderNumber } else { '未读取到' }
-$stats = foreach ($key in $countLabels.Keys) {
-    '<div class="stat"><dt>{0}</dt><dd>{1}</dd></div>' -f $countLabels[$key], $data[$key]
-}
-
-$directory = $settings.outputDirectory
-if (-not $directory) {
-    $directory = Join-Path ([Environment]::GetFolderPath('MyDocuments')) 'TIA-PLC-Input-Audit-Reports'
-}
-[void][IO.Directory]::CreateDirectory($directory)
-$stamp = Get-Date -Format 'yyyyMMdd_HHmmss_fffffff'
-$path = Join-Path $directory ('{0}_{1}.html' -f $settings.fileNamePrefix, $stamp)
-
-# Render the server's classifications and counts. Known reason formats supply only user-facing categories.
-$rows = [Text.StringBuilder]::new()
-foreach ($point in $data.points) {
-    if ($point.status -ceq 'UNUSED') { continue }
-    $label, $color = switch -CaseSensitive ($point.status) {
-        'EXCLUDED'      { '已排除'; 'gray' }
-        'INCOMPLETE'    { '无法确认'; 'yellow' }
-        'NOT_EVALUATED' { '未启用'; 'gray' }
-        'FAIL'          { if ($blockEnabled) { '不合格'; 'red' } else { '未启用'; 'gray' } }
-        'PASS'          { if ($blockEnabled) { '合格'; 'green' } else { '未启用'; 'gray' } }
-        default         { throw 'PLC 检查响应含无法识别的单点结果。' }
+    foreach ($block in $data.coverage.unreadableBlocks) {
+        $identity = Format-CoverageBlock $block
+        $exportFailed = $block.failureStage -ceq 'export' -or (
+            -not $block.failureStage -and ($block.reasonCode -ceq 'inconsistent' -or
+                $block.reason -match '\bmethod\s+[''"]Export[''"]|调用.*?方法\s*[''"]?Export')
+        )
+        if ($exportFailed) {
+            $reason = if ($block.reasonCode -ceq 'inconsistent') {
+                '因工程一致性问题被 TIA 拒绝导出。'
+            } else { '无法导出。' }
+            $location = if ($block.blockPath) { "程序文件夹路径 $($block.blockPath)。" } else { '程序文件夹路径未返回。' }
+            $details['程序块导出失败'].Add(('{0} {1}{2}该块的库关联可能存在问题，请先修复库关联。' -f $identity, $reason, $location))
+        } elseif ($block.failureStage -ceq 'scan') {
+            $details['程序块读取或解析失败'].Add("$identity 的导出文件无法读取或处理。")
+        } else {
+            $details['程序块读取状态无法确认'].Add("$identity 无法导出或读取。")
+        }
     }
-    $detail = if ($color -eq 'red') {
-        $issues = @(switch -Regex ($point.reasons) {
-            ': expected .+, found .*\.$' { '使用的程序块类型、编号或编程语言与设置不符。' }
-            ': (Write|WriteAndSymbol|RW|ReadWriteAndSymbol) is not read-only\.$' { '发现写入用法。' }
-        }) | Select-Object -Unique
-        if ($issues) { $issues -join ' ' } else { '存在不符合指定块只读要求的用法。' }
-    } elseif ($color -eq 'yellow') { '本次无法确认该点的检查结论。' } else { '—' }
-    if ($color -eq 'red' -and -not $point.complete) { $detail += ' 部分用法仍无法确认。' }
-    $comment = @(
-        foreach ($entry in $point.comment.GetEnumerator()) {
-            if ($entry.Key -cne '_error' -and $entry.Value -is [string] -and $entry.Value.Trim()) { $entry.Value }
+    foreach ($block in $data.coverage.incompleteBlocks) {
+        $reason = if ($block.language -ceq 'GRAPH') { '的 GRAPH 程序解析不完整。' } else { '的程序解析不完整。' }
+        $details['程序块读取或解析失败'].Add(('{0} {1}' -f (Format-CoverageBlock $block), $reason))
+    }
+    $sections = foreach ($entry in $details.GetEnumerator()) {
+        if ($entry.Value.Count -eq 0) { continue }
+        $items = ($entry.Value | Select-Object -Unique | ForEach-Object { '<li>{0}</li>' -f (Html $_) }) -join ''
+        '<h3>{0}</h3><ul>{1}</ul>' -f (Html $entry.Key), $items
+    }
+    if ($sections) { '<h2>覆盖缺口</h2>' + ($sections -join [Environment]::NewLine) }
+}
+
+# 仅展示已确认属于普通程序的调用目标。清单用于显示过滤，审计结论始终来自 MCP。
+$displayableCallees = @{}
+function Read-CalleeInventory($Group) {
+    foreach ($block in $Group.blocks) {
+        if ($block.typeName -cnotin 'FB', 'FC') { continue }
+        $number = ($block.attributes | Where-Object name -CEQ 'Number' | Select-Object -First 1).value
+        $key = '{0}|{1}|{2}' -f $block.typeName, $number, $block.name
+        $allowed = $block.isKnowHowProtected -is [bool] -and -not $block.isKnowHowProtected -and
+            $block.programmingLanguage -cnotmatch '^(ProDiag(?:_OB)?$|F_)'
+        if ($displayableCallees.ContainsKey($key)) { $allowed = $allowed -and $displayableCallees[$key] }
+        $displayableCallees[$key] = $allowed
+    }
+    foreach ($child in $Group.groups) { Read-CalleeInventory $child }
+}
+if ($BlockInventoryPath) {
+    $inventory = Get-Content -Raw -LiteralPath $BlockInventoryPath | ConvertFrom-Json -AsHashtable -NoEnumerate
+    if ($inventory.meta.truncated -or $inventory.meta.exportId -or -not $inventory.root) {
+        throw 'PLC 程序块清单响应不完整。'
+    }
+    Read-CalleeInventory $inventory.root
+}
+
+$graphLabels = @{
+    Transition = '转换条件'
+    PermanentPreInstructions = '前固定指令'
+    PermanentPostInstructions = '后固定指令'
+}
+$pinLabels = @{ Input = '输入'; InOut = '输入输出'; Output = '输出'; Return = '返回值' }
+
+function Get-LegacySymbolSite($Reference, [string]$PointName) {
+    if ($Reference.Contains('callerOrigin') -or $Reference.absolute -ne $false -or
+        -not $Reference.confirmedUsage -or -not $Reference.accessComplete -or
+        -not $Reference.blockPath -or $Reference.network -isnot [long] -or $Reference.language -ceq 'GRAPH' -or
+        -not $PointName -or $PointName -match '[."\[\]]') { return }
+    if ($Reference.origin -ceq 'simaticML') {
+        if ($Reference.symbol -ine $PointName) { return }
+    } elseif ($Reference.origin -ceq 'crossReference') {
+        if ($Reference.symbol -and $Reference.symbol -ine $PointName -and $Reference.symbol -ine ('"{0}"' -f $PointName)) { return }
+    } else { return }
+    $access = switch -CaseSensitive ($Reference.access) {
+        { $_ -cin 'Read', 'ReadAndSymbol' } { 'Read' }
+        { $_ -cin 'Write', 'WriteAndSymbol' } { 'Write' }
+        { $_ -cin 'RW', 'ReadWriteAndSymbol' } { 'RW' }
+    }
+    if ($access) { '{0}|{1}|{2}|{3}' -f $Reference.blockPath, $Reference.network, $Reference.language, $access }
+}
+
+$violationLabels = @{
+    WRONG_CALLER = '调用者块类型、编号或语言与要求不符。'
+    NOT_READ_ONLY = '发现写入用法。'
+    OUTPUT_OR_RETURN = '连接到了输出或返回值引脚。'
+    INPUT_OR_RETURN = '连接到了输入或返回值引脚。'
+    WRONG_CALLED_BLOCK = '连接到了非指定 FB/FC。'
+    WRONG_CALL_PAIR = '调用者 A 和被调用块 B 未命中同一组允许组合。'
+    MISSING_PAIRED_CALL_PIN = '该用法未连接允许组合的 FB/FC 引脚。'
+    MISSING_TARGET_INPUT = '未连接指定 FB/FC 的输入或输入输出引脚。'
+    MISSING_TARGET_OUTPUT = '未连接指定 FB/FC 的输出或输入输出引脚。'
+    MISSING_INPUT_COMMENT = 'I/O 点缺少注释。'
+    DIRECT_GRAPH_INPUT = '在 GRAPH 转换条件或固定指令中直接使用了 I/O 点。'
+}
+$callerFieldLabels = @{ blockType = '块类型'; blockNumber = '块编号'; language = '编程语言' }
+function Get-ViolationReasons($Violations) {
+    foreach ($violation in $Violations) {
+        $code = [string]$violation.code
+        $field = $callerFieldLabels[[string]$violation.field]
+        $region = $graphLabels[[string]$violation.graphRegion]
+        if ($code -ceq 'WRONG_CALLER' -and $field) {
+            "调用者${field}不符（要求 $($violation.expected)，实际 $($violation.actual)）。"
+        } elseif ($code -ceq 'DIRECT_GRAPH_INPUT' -and $region) {
+            "在 GRAPH ${region}中直接使用了 I/O 点。"
+        } elseif ($data.configuration.allowedUsages -and $code -cin 'MISSING_TARGET_INPUT', 'MISSING_TARGET_OUTPUT') {
+            '此 I/O 点未连接允许组合的 FB/FC 引脚。'
+        } elseif ($violationLabels.ContainsKey($code)) {
+            $violationLabels[$code]
+        }
+    }
+}
+
+function Get-AssessmentCells($Assessment, $Reference, $ShownReasons) {
+    $reasons = @(Get-ViolationReasons $Assessment.violations)
+    $ShownReasons.UnionWith([string[]]$reasons)
+    $detail = @(
+        $reasons
+        if ($Assessment.complete -eq $false) { '此行部分用法无法确认。' }
+        if ($Reference -and $Reference.network -isnot [long]) {
+            if ($Reference.language -ceq 'GRAPH' -and $Reference.origin -ceq 'crossReference') {
+                'TIA 交叉引用未提供程序段号，且无法与已解析的 GRAPH 位置对应。'
+            } else { '未取得该用法的程序段号。' }
         }
     ) | Select-Object -Unique
-    $name = if ($point.name) { Html $point.name } else { '未命名' }
-    $commentText = if ($comment) { Html ($comment -join [Environment]::NewLine) } else { '—' }
-    [void]$rows.AppendLine(('<tr><td>{0}</td><td>{1}</td><td>{2}</td><td><span class="{3}">{4}</span></td><td>{5}</td></tr>' -f
-        $name, (Html $point.address), $commentText, $color, $label, (Html $detail)))
+    '<td>{0}</td><td>{1}</td><td>{2}</td><td>{3}</td><td>{4}</td>' -f
+        (StatusBadge ($Assessment.callerRuleStatus ?? 'NOT_EVALUATED') $data.configuration.fbRuleEnabled),
+        (StatusBadge ($Assessment.callPinRuleStatus ?? 'NOT_EVALUATED') $data.configuration.callPinRuleEnabled),
+        (StatusBadge ($Assessment.graphDirectUseStatus ?? 'NOT_EVALUATED') $data.configuration.graphTransitionRuleEnabled),
+        (StatusBadge ($Assessment.status ?? 'NOT_EVALUATED')), (Html ($detail -join [Environment]::NewLine))
 }
-if ($rows.Length -eq 0) { [void]$rows.AppendLine('<tr><td colspan="5">无符合明细展示条件的 I 点。</td></tr>') }
 
+$stats = foreach ($key in $countLabels.Keys) {
+    '<div class="stat"><dt>{0}</dt><dd>{1}</dd></div>' -f (Html $countLabels[$key]), (Html $data[$key])
+}
+
+# 行结果和 I/O 点综合结果均取自 MCP。报告只渲染已知原因字段。
+$rows = [Text.StringBuilder]::new()
+$seen = @{}
+foreach ($point in $data.points) {
+    if ($point.status -cin 'EXCLUDED', 'UNUSED') { continue }
+    if ($point.status -cnotin $countByStatus.Keys) { throw 'PLC 检查响应含无法识别的单点结果。' }
+    $seen[$point.status]++
+    $comment = if ($point.commentStatus -ceq 'INCOMPLETE' -or
+        ($point.comment -is [Collections.IDictionary] -and $point.comment.Contains('_error'))) {
+        '无法确认'
+    } elseif ($point.violations.code -ccontains 'MISSING_INPUT_COMMENT') {
+        '无注释'
+    } elseif ($point.comment -is [Collections.IDictionary]) {
+        $texts = @(
+            foreach ($entry in $point.comment.GetEnumerator()) {
+                if ($entry.Value -is [string] -and $entry.Value.Trim()) { $entry.Value }
+            }
+        ) | Select-Object -Unique
+        $texts -join [Environment]::NewLine
+    }
+    $table = '—'
+    if ($point.status -ceq 'FAIL' -and $point.Contains('table')) {
+        if ($null -eq $point.table) { $table = '无变量表归属' }
+        elseif ($point.table) { $table = $point.table }
+    }
+    $shownReasons = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+    $legacySites = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+    foreach ($ref in $point.references) {
+        if ($ref.origin -cne 'simaticML') { continue }
+        $site = Get-LegacySymbolSite $ref $point.name
+        if ($site) { [void]$legacySites.Add($site) }
+    }
+    $uses = @(
+        foreach ($ref in $point.references) {
+            if ($ref.origin -cnotin 'crossReference', 'simaticML' -or
+                $ref.blockType -cnotin 'FB', 'FC', 'OB' -or $ref.blockNumber -isnot [long] -or -not $ref.blockName) { continue }
+            if ($ref.origin -ceq 'crossReference' -and $legacySites.Count -gt 0 -and
+                $legacySites.Contains((Get-LegacySymbolSite $ref $point.name))) { continue }
+            $caller = '{0}{1} {2}' -f $ref.blockType, $ref.blockNumber, $ref.blockName
+            $location = if ($ref.network -is [long]) { "程序段 $($ref.network)" } else { '程序段位置未读取' }
+            if ([string]$ref.location -cmatch '^NW[0-9]+/STL([0-9]+)(?:/|$)') {
+                $location += " · 语句表第 $($Matches[1]) 条"
+            }
+            $region = $graphLabels[[string]$ref.graphRegion]
+            if ($region) { $location += " · $region" }
+            if ($ref.graphRegion -ceq 'Transition') {
+                if ($ref.transitionNumber -is [long]) { $location += " $($ref.transitionNumber)" }
+                if ($ref.transitionName) { $location += " $($ref.transitionName)" }
+            } elseif ($region -and $ref.graphOperationNumber -is [long]) {
+                $location += " $($ref.graphOperationNumber)"
+            }
+            $baseCells = '<td>{0}</td><td>{1}</td>' -f (Html $caller), (Html $location)
+            if ($ref.origin -ceq 'simaticML' -and $ref.callPins.Count -gt 0) {
+                foreach ($pin in $ref.callPins) {
+                    $key = '{0}|{1}|{2}' -f $pin.blockType, $pin.blockNumber, $pin.blockName
+                    $pinCells = if ($displayableCallees[$key]) {
+                        $callee = '{0}{1} {2}' -f $pin.blockType, $pin.blockNumber, $pin.blockName
+                        $direction = $pinLabels[[string]$pin.direction] ?? '方向无法确认'
+                        $pinText = if ($pin.pin) { "$($pin.pin)（$direction）" } else { '无法确认' }
+                        '<td>{0}</td><td>{1}</td>' -f (Html $callee), (Html $pinText)
+                    } else { '<td>—</td><td>—</td>' }
+                    $baseCells + $pinCells + (Get-AssessmentCells $pin.assessment $ref $shownReasons)
+                }
+            } else {
+                $baseCells + '<td>—</td><td>—</td>' + (Get-AssessmentCells $ref.assessment $ref $shownReasons)
+            }
+        }
+    )
+    if ($uses.Count -eq 0) {
+        $uses = @('<td>—</td><td>—</td><td>—</td><td>—</td>' + (Get-AssessmentCells $null $null $shownReasons))
+    }
+    $pointDetail = @(
+        if ($point.references.Count -gt 0 -and $null -eq $point.references[0].assessment) {
+            '此响应仅提供 I/O 点级判定。'
+            '位置：{0}，引脚：{1}，GRAPH：{2}。' -f (@(
+                $point.callerRuleStatus, $point.callPinRuleStatus, $point.graphDirectUseStatus
+            ) | ForEach-Object { $statusLabels[$_][0] })
+        }
+        foreach ($reason in (Get-ViolationReasons $point.violations)) {
+            if (-not $shownReasons.Contains($reason)) { $reason }
+        }
+        if ($point.status -ceq 'INCOMPLETE' -or $point.complete -eq $false) { '部分用法无法确认。' }
+    ) | Select-Object -Unique
+    $span = 'rowspan="{0}"' -f $uses.Count
+    $name = if ($point.name) { $point.name } else { '未命名' }
+    $identity = '<th scope="rowgroup" {0}>{1}</th><td {0}>{2}</td><td {0}>{3}</td><td class="tag-table" {0}>{4}</td>' -f
+        $span, (Html $name), (Html $point.address), (Html $comment), (Html $table)
+    $pointOutcome = '<td {0}>{1}<div>{2}</div></td>' -f
+        $span, (StatusBadge $point.status), (Html ($pointDetail -join [Environment]::NewLine))
+    [void]$rows.AppendLine("<tbody><tr>$identity$($uses[0])$pointOutcome</tr>")
+    for ($i = 1; $i -lt $uses.Count; $i++) { [void]$rows.AppendLine("<tr>$($uses[$i])</tr>") }
+    [void]$rows.AppendLine('</tbody>')
+}
+foreach ($status in $countByStatus.Keys) {
+    if ([int]$seen[$status] -ne $data[$countByStatus[$status]]) { throw '检测明细与 MCP 统计不一致。' }
+}
+if ($rows.Length -eq 0) { [void]$rows.AppendLine('<tbody><tr><td colspan="14">没有参与检测的 I/O 点。</td></tr></tbody>') }
+
+$checkedAt = if ($result.meta.timestamp) { [DateTimeOffset]$result.meta.timestamp } else { [DateTimeOffset]::Now }
 $html = @"
 <!doctype html>
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>PLC I 点使用情况检查</title>
+<title>PLC I/O 点使用情况检查</title>
 <style>
-body{margin:0;color:#172333;background:#fff;font:15px/1.45 "Microsoft YaHei",system-ui,sans-serif}
-main{width:min(96%,1200px);margin:1.2rem auto}h1{font-size:1.5rem;margin:0 0 .55rem}
-p{margin:.35rem 0;overflow-wrap:anywhere}dl{display:flex;flex-wrap:wrap;gap:.5rem;margin:.65rem 0}
+body{margin:0;color:#172333;background:#fff;font:14px/1.45 "Microsoft YaHei",system-ui,sans-serif}
+main{width:96%;margin:1.2rem auto}h1{font-size:1.45rem;margin:0 0 .55rem}
+p{margin:.35rem 0;overflow-wrap:anywhere}dl{display:flex;flex-wrap:wrap;gap:.5rem;margin:.7rem 0}
 .stat{min-width:6rem;padding:.3rem .55rem;background:#f0f3f6;border-radius:.25rem}
-dd{margin:0;font-weight:700;font-size:1.15rem}.table{overflow-x:auto}
-table{width:100%;min-width:36rem;border-collapse:collapse;table-layout:fixed}
-th,td{text-align:left;vertical-align:top;border:1px solid #d9e0e7;padding:.33rem .45rem;overflow-wrap:anywhere}
-th{background:#eef2f6}td{white-space:pre-wrap}th:nth-child(1){width:21%}th:nth-child(2){width:12%}
-th:nth-child(3){width:29%}th:nth-child(4){width:12%}
-span{display:inline-block;padding:.04rem .32rem;border-radius:.2rem}
+dd{margin:0;font-weight:700;font-size:1.15rem}.table{overflow:auto;max-height:72vh}
+table{width:100%;min-width:76rem;border-spacing:0}
+th,td{text-align:left;vertical-align:top;border-bottom:1px solid #d9e0e7;padding:.35rem .45rem;overflow-wrap:anywhere}
+thead th{position:sticky;top:0;background:#e8eef4;white-space:nowrap}
+tbody:nth-of-type(even){background:#f6f8fa}td{white-space:pre-wrap}
+tbody th+td{white-space:nowrap}
+.tag-table{max-width:18rem}
+span{display:inline-block;padding:.04rem .32rem;border-radius:.2rem;white-space:nowrap}
 .green{color:#126238;background:#def4e6}.red{color:#931f22;background:#fde7e7}
 .yellow{color:#704b02;background:#fff0bd}.gray{color:#475461;background:#edf0f2}
 </style>
 </head>
 <body><main>
-<h1>PLC I 点使用情况检查</h1>
-<p><strong>PLC 型号</strong> $model　<strong>订货号</strong> $order</p>
-<p><strong>检查范围</strong> $rangeLabel</p>
+<h1>PLC I/O 点使用情况检查</h1>
+<p><strong>工程名称</strong> $(Html ($data.projectName ?? '未读取到'))　<strong>PLC 名称</strong> $(Html ($data.plcName ?? '未读取到'))</p>
+<p><strong>CPU 型号</strong> $(Html ($data.plcModel ?? '未读取到'))　<strong>CPU 订货号</strong> $(Html ($data.plcOrderNumber ?? '未读取到'))</p>
+<p><strong>检查范围</strong> $(Html ($data.addressRanges -join '、'))　<strong>检查时间</strong> $(Html $checkedAt.ToString('yyyy-MM-dd HH:mm:ss zzz'))</p>
 <p><strong>结果</strong> $(Html $summary)</p>
-<p>$(Html $commentLabel) $(Html $blockLabel)</p>
+$coverageHtml
 <dl>$($stats -join [Environment]::NewLine)</dl>
-<p>颜色说明　<span class="green">符合要求</span> <span class="red">不符合要求</span>
-<span class="yellow">无法确认</span> <span class="gray">未启用或已排除</span></p>
-<div class="table"><table aria-label="I 点检查明细">
-<thead><tr><th>名称</th><th>地址</th><th>注释</th><th>结果</th><th>不符合内容</th></tr></thead>
-<tbody>
-$rows</tbody></table></div>
+<p><strong>颜色说明</strong> $(StatusBadge 'PASS') $(StatusBadge 'FAIL') $(StatusBadge 'INCOMPLETE') $(StatusBadge 'DISABLED') $(StatusBadge 'NOT_EVALUATED')</p>
+<div class="table"><table aria-label="I/O 点检查明细">
+<thead><tr><th scope="col">名称</th><th scope="col">地址</th><th scope="col">注释</th><th scope="col">变量表路径</th><th scope="col">调用者 A</th><th scope="col">程序位置</th><th scope="col">被调用 FB/FC B</th><th scope="col">实际引脚</th><th scope="col">位置检查</th><th scope="col">引脚检查</th><th scope="col">GRAPH 检查</th><th scope="col">行结果</th><th scope="col">行原因</th><th scope="col">I/O 点综合结果</th></tr></thead>
+$rows</table></div>
 </main></body></html>
 "@
+
+$directory = $config.report.outputDirectory
+if (-not $directory) { $directory = Join-Path ([Environment]::GetFolderPath('MyDocuments')) 'TIA-PLC-Input-Audit-Reports' }
+[void][IO.Directory]::CreateDirectory($directory)
+$stamp = Get-Date -Format 'yyyyMMdd_HHmmss_fffffff'
+$path = Join-Path $directory ('{0}_{1}.html' -f $config.report.fileNamePrefix, $stamp)
 $file = [IO.File]::Open($path, 'CreateNew', 'Write')
 $writer = [IO.StreamWriter]::new($file)
 try { $writer.WriteLine($html) }
 finally { $writer.Dispose() }
 
-$summaryData = [ordered]@{ path = $path; summary = $summary }
+$summaryData = [ordered]@{ path = $path; summary = $summary; complete = $data.complete }
 foreach ($key in $countLabels.Keys) { $summaryData[$key] = $data[$key] }
 $summaryData | ConvertTo-Json

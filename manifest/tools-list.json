@@ -185,9 +185,17 @@
         "fbRuleEnabled",
         "requiredBlockType",
         "requiredBlockNumber",
-        "requiredLanguage"
+        "requiredLanguage",
+        "callPinRuleEnabled",
+        "requiredCallBlockType",
+        "requiredCallBlockNumber",
+        "requiredCallBlockName",
+        "graphTransitionRuleEnabled",
+        "skipFbNumbers",
+        "skipFbNames",
+        "allowedUsages"
       ],
-      "description": "[L1][PLC-Software][READ-ONLY] Audit PLC input addresses in the open project, including software units. Reads multilingual tag comments and native references, and scans block XML for absolute operands. Returns per-input uses, rules, counts and completeness. Requires a PLC software path from GetProjectTree and inclusive input ranges."
+      "description": "[L1][PLC-Software][READ-ONLY] Audit PLC I and Q addresses in the open project, including software units. Checks caller access, tag comments, FB/FC pins and direct GRAPH uses. I allows Input/InOut and Q allows Output/InOut when direction checking is enabled."
     },
     {
       "name": "BindUnifiedHmiButtonPressedTag",

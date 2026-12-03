@@ -1,5 +1,5 @@
 {
-  "name": "TIA PLC I 点检查",
+  "name": "TIA PLC I/O 点检查",
   "name_en": "TIA PLC Input Audit",
   "description": "只读检查已打开的 TIA V20 工程中的 PLC 输入点。",
   "description_zh": "检查已打开的 TIA V20 工程中的 PLC 输入点，生成中文报告。",
