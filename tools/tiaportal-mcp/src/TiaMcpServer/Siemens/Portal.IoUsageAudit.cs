@@ -181,6 +181,9 @@ namespace TiaMcpServer.Siemens
             }
             var byPath = blockPaths.ToLookup(b => b.Path, b => b.Block, StringComparer.OrdinalIgnoreCase);
             var tagIdentities = new Dictionary<string, List<PlcInputAuditPoint?>>(StringComparer.OrdinalIgnoreCase);
+            var hmi = new PlcIoHmiAudit();
+            var (hmiSoftware, plcs, selectedEndpoint, hmiInventoryComplete) = ReadIoHmiInventory(plc, hmi);
+            var hmiStations = new HashSet<string>(hmiSoftware.Values.Select(item => item.Station), StringComparer.OrdinalIgnoreCase);
 
             int totalTags = 0, inputTables = 0, outputTables = 0, nativeQueries = 0, nativeFailures = 0;
             foreach (var (table, tablePath) in tables)
@@ -221,7 +224,7 @@ namespace TiaMcpServer.Siemens
                         nativeQueries++;
                         try
                         {
-                            ReadNativeInputReferences(tag, point, plc.Name, blocks, byPath);
+                            ReadNativeInputReferences(tag, point, plc.Name, blocks, byPath, hmiStations);
                         }
                         catch (Exception ex) when (!PortalFailureClassifier.IsPortalProcessLost(ex))
                         {
@@ -460,8 +463,19 @@ namespace TiaMcpServer.Siemens
 
             var cpuModel = ReadInputAuditCpuAttribute(cpu, "TypeName", warnings);
             var orderNumber = ReadInputAuditCpuAttribute(cpu, "OrderNumber", warnings);
-            var hmi = ReadIoHmiBindings(plc, audit, symbols.ToLookup(t => t.Name, t => t.Address,
-                StringComparer.OrdinalIgnoreCase), symbolInventoryComplete && unitFailure == null);
+            var hmiSymbols = symbols.ToLookup(t => t.Name, t => t.Address, StringComparer.OrdinalIgnoreCase);
+            foreach (var entry in hmiSoftware)
+            {
+                try
+                {
+                    hmi.ScanSoftware(entry.Key, entry.Value.Path, entry.Key is HmiTarget, plcs, selectedEndpoint,
+                        hmiInventoryComplete, hmiSymbols, symbolInventoryComplete && unitFailure == null, audit);
+                }
+                catch (Exception ex) when (!PortalFailureClassifier.IsPortalProcessLost(ex))
+                {
+                    hmi.Issue("HMI_SOFTWARE_READ_FAILED", entry.Value.Path, ex.Message);
+                }
+            }
             var report = audit.Summarize(points.Concat(untagged.Values), warnings, inventoryComplete,
                 xmlFailures == 0 && xmlUnsupported == 0, graphScanComplete: graphFailures == 0, hmi: hmi);
             report["projectName"] = _project?.Name;
@@ -491,12 +505,11 @@ namespace TiaMcpServer.Siemens
             return report;
         }
 
-        private PlcIoHmiAudit ReadIoHmiBindings(PlcSoftware selected, PlcIoUsageAudit audit,
-            ILookup<string, string?> symbols, bool symbolsComplete)
+        private (Dictionary<Software, (string Path, string Station)> Software, List<PlcIoHmiAudit.PlcEndpoint> Plcs,
+            PlcIoHmiAudit.PlcEndpoint? Selected, bool Complete) ReadIoHmiInventory(PlcSoftware selected, PlcIoHmiAudit hmi)
         {
-            var hmi = new PlcIoHmiAudit();
             var plcs = new List<PlcIoHmiAudit.PlcEndpoint>();
-            var software = new Dictionary<Software, string>();
+            var software = new Dictionary<Software, (string Path, string Station)>();
             var visitedDevices = new HashSet<Device>();
             PlcIoHmiAudit.PlcEndpoint? selectedEndpoint = null;
             var inventoryComplete = true;
@@ -525,10 +538,10 @@ namespace TiaMcpServer.Siemens
                             if (plc.Equals(selected)) selectedEndpoint = endpoint;
                             break;
                         case HmiTarget classic:
-                            if (!software.ContainsKey(classic)) software.Add(classic, path);
+                            if (!software.ContainsKey(classic)) software.Add(classic, (path, station));
                             break;
                         case HmiSoftware unified:
-                            if (!software.ContainsKey(unified)) software.Add(unified, path);
+                            if (!software.ContainsKey(unified)) software.Add(unified, (path, station));
                             break;
                     }
                 }
@@ -566,19 +579,7 @@ namespace TiaMcpServer.Siemens
             }
             catch (Exception ex) when (!PortalFailureClassifier.IsPortalProcessLost(ex)) { InventoryFailure("<ungrouped devices>", ex); }
 
-            foreach (var entry in software)
-            {
-                try
-                {
-                    hmi.ScanSoftware(entry.Key, entry.Value, entry.Key is HmiTarget, plcs, selectedEndpoint,
-                        inventoryComplete, symbols, symbolsComplete, audit);
-                }
-                catch (Exception ex) when (!PortalFailureClassifier.IsPortalProcessLost(ex))
-                {
-                    hmi.Issue("HMI_SOFTWARE_READ_FAILED", entry.Value, ex.Message);
-                }
-            }
-            return hmi;
+            return (software, plcs, selectedEndpoint, inventoryComplete);
         }
 
         private static IReadOnlyCollection<string> ReadIoPlcAddresses(DeviceItem cpu)
@@ -703,7 +704,7 @@ namespace TiaMcpServer.Siemens
         }
 
         private static void ReadNativeInputReferences(PlcTag tag, PlcInputAuditPoint point, string plcName,
-            IReadOnlyDictionary<PlcBlock, InputAuditBlock> blocks, ILookup<string, PlcBlock> byPath)
+            IReadOnlyDictionary<PlcBlock, InputAuditBlock> blocks, ILookup<string, PlcBlock> byPath, ISet<string> hmiStations)
         {
             // On V20 the table can have no service even though its individual tags expose it.
             var service = tag.GetService<CrossReferenceService>()
@@ -737,6 +738,7 @@ namespace TiaMcpServer.Siemens
                         // V20 represents technological objects as TechnologicalInstanceDBs.
                         for (var user = reference.UnderlyingObject as IEngineeringObject; user != null; user = user.Parent)
                         {
+                            if (user is HmiTarget or HmiSoftware) return;
                             if (user is TechnologicalInstanceDB or TechnologicalParameter or TechnologicalInstanceDBGroup)
                             {
                                 PlcIoUsageAudit.AddNativeProgramUse(point, usage, PlcInputProgramKind.TechnologyObject, false);
@@ -764,7 +766,10 @@ namespace TiaMcpServer.Siemens
                     }
                     if (userBlock == null || !blocks.TryGetValue(userBlock, out var block))
                     {
-                        PlcIoUsageAudit.AddNativeProgramUse(point, usage, PlcInputProgramKind.Unknown, false);
+                        var kind = userBlock == null
+                            ? PlcIoUsageAudit.ClassifyUnresolvedNativeReference(referencePath, hmiStations)
+                            : PlcInputProgramKind.Unknown;
+                        PlcIoUsageAudit.AddNativeProgramUse(point, usage, kind, false);
                         return;
                     }
                     if (block.Kind == PlcInputProgramKind.Standard && !block.Skipped)

@@ -1,5 +1,9 @@
 # TiaMCP 项目指令
 
+## 工程角色
+
+在本项目中，以资深工业自动化软件架构师和 C# / Siemens TIA Portal Openness 高级开发工程师的角色执行任务。
+
 ## 1. 仓库、目录与版本基线
 
 - 本目录是 TiaMCP 唯一源码仓库、Git 根目录和 Codex 主项目目录。

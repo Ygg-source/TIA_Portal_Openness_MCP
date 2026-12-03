@@ -40,7 +40,9 @@ LAD 从 `IdentCon` 定位触点的 `operand`，沿触点 `out` 的 Wire 到下�
 
 审计在导出前排除已确认的 Know-how protected 块、ProDiag FB、ProDiag OB、系统块组中的块和安全程序。保护状态读取失败会降低覆盖完整性并阻止导出。ProDiag 由 V20 的 `ProDiag` / `ProDiag_OB` 语言枚举及 FB / OB 对象类型共同识别。`S7_PDIAG` 继续按普通程序处理。系统块组只用于身份筛选。安全分类沿用 F 编程语言枚举、安全软件单元归属和 `SafetyAdministration.RuntimeGroups`。运行组成员包括 F-OB、主安全块、主安全实例 DB 和运行组信息 DB。F-CPU 上的普通块仍参与检查。
 
-原生交叉引用中的工艺对象通过 V20 的 `UnderlyingObject` 和对象父级识别，包括 `TechnologicalInstanceDB`、工艺参数及工艺对象组。工艺对象引用从明细中排除，混合引用保留普通程序的位置。仅有工艺对象引用的点不构成普通程序用法。其他无法识别的引用仍计入覆盖不足。审计在系统临时目录处理普通块 XML，工程操作限于读取。变量表枚举覆盖 PLC 根目录和普通软件单元。
+原生交叉引用中的工艺对象通过 V20 的 `UnderlyingObject` 和对象父级识别，包括 `TechnologicalInstanceDB`、工艺参数及工艺对象组。工艺对象引用从明细中排除，混合引用保留普通程序的位置。仅有工艺对象引用的点不构成普通程序用法。审计在系统临时目录处理普通块 XML，工程操作限于读取。变量表枚举覆盖 PLC 根目录和普通软件单元。
+
+原生交叉引用中的 HMI 画面和变量引用通过 HMI 对象父级识别。V20 无法取得对象时，审计核对工程中已确认的 HMI 站点及其 `Screens` 或 `HMI tags` 路径。已识别的 HMI 引用不计入 PLC 程序用法或程序覆盖缺口，HMI 绑定状态由独立的 HMI 扫描判定。其余无法确认身份的引用仍计入 PLC 程序覆盖不足。
 
 ## STL 解析
 

@@ -873,6 +873,21 @@ namespace TiaMcpServer.Tests
                 && outputRow["violations"]!.AsArray().Select(v => v!["code"]!.ToString())
                     .ToHashSet().SetEquals(new[] { "DIRECT_GRAPH_INPUT", "MISSING_INPUT_COMMENT" }),
                 "I/O audit: Q points still enforce GRAPH and missing comments");
+
+            var hmiStations = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "PanelStation" };
+            var hmiOnly = Point("HmiOnly", "%Q0.0");
+            foreach (var path in new[] { "PanelStation/Screens/User/Operation", "PanelStation/HMI tags/StandardVariables" })
+                PlcIoUsageAudit.AddNativeProgramUse(hmiOnly, new PlcInputAuditReference { BlockPath = path },
+                    PlcIoUsageAudit.ClassifyUnresolvedNativeReference(path, hmiStations), false);
+            var hmi = new PlcIoHmiAudit();
+            hmi.Issue("TAG_ATTRIBUTE_READ_FAILED", "PanelStation", "Connection is unavailable.");
+            var hmiOnlyReport = audit.Summarize(new[] { hmiOnly }, Array.Empty<string>(), true, true, hmi: hmi);
+            check(hmiOnly.ReferencesComplete && hmiOnlyReport["plcProgramComplete"]!.GetValue<bool>()
+                && hmiOnlyReport["unusedCount"]!.GetValue<int>() == 1 && hmiOnlyReport["unconfirmedCount"]!.GetValue<int>() == 0
+                && hmiOnlyReport["hmiScan"]!["status"]!.ToString() == "INCOMPLETE"
+                && PlcIoUsageAudit.ClassifyUnresolvedNativeReference("OtherStation/Screens/User", hmiStations) == PlcInputProgramKind.Unknown
+                && PlcIoUsageAudit.ClassifyUnresolvedNativeReference("PanelStation/Program blocks/Screens", hmiStations) == PlcInputProgramKind.Unknown,
+                "I/O audit: confirmed HMI cross-references do not make PLC usage incomplete");
         }
 
         private static string Unit(string body)

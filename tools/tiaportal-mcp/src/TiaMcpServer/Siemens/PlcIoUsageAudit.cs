@@ -77,6 +77,7 @@ namespace TiaMcpServer.Siemens
         ProDiag,
         System,
         TechnologyObject,
+        Hmi,
     }
 
     internal enum PlcInputPinSource
@@ -302,6 +303,16 @@ namespace TiaMcpServer.Siemens
             };
 
         internal static bool CanExport(PlcInputProgramKind kind, bool codeBlock) => kind == PlcInputProgramKind.Standard && codeBlock;
+
+        internal static PlcInputProgramKind ClassifyUnresolvedNativeReference(string referencePath, ISet<string> hmiStations)
+        {
+            // Classic V20 references can expose the station and HMI tree even without an Openness object.
+            var segments = referencePath.Split(new[] { '/' }, 3);
+            return segments.Length == 3 && hmiStations.Contains(segments[0])
+                && (string.Equals(segments[1], "Screens", StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(segments[1], "HMI tags", StringComparison.OrdinalIgnoreCase))
+                ? PlcInputProgramKind.Hmi : PlcInputProgramKind.Unknown;
+        }
 
         internal static void AddNativeProgramUse(PlcInputAuditPoint point, PlcInputAuditReference reference,
             PlcInputProgramKind kind, bool skipped)
