@@ -140,13 +140,12 @@ namespace TiaMcpServer.Siemens
         internal int? GraphSequence { get; set; }
         internal List<PlcInputCallPin> CallPins { get; } = new List<PlcInputCallPin>();
         internal IReadOnlyList<PlcInputCallPin> SimaticMlPins => Origin == "simaticML" ? CallPins : Array.Empty<PlcInputCallPin>();
-        internal bool IsDirectPinWrite(bool isOutput) => ConfirmedUsage && AccessComplete && !HasOtherWrite
-            && (isOutput ? PlcInputUsageAudit.IsWrite(Access) : Access is "RW" or "ReadWriteAndSymbol")
-            && SimaticMlPins.Any(p => p.Source == PlcInputPinSource.Direct
-                && (p.Direction == "InOut" || isOutput && p.Direction == "Output"))
-            && SimaticMlPins.All(p => p.Direction is "Input" or "InOut" || isOutput && p.Direction == "Output");
+        internal bool IsDirectInOutWrite => ConfirmedUsage && AccessComplete && !HasOtherWrite
+            && (Access is "RW" or "ReadWriteAndSymbol")
+            && SimaticMlPins.Any(p => p.Source == PlcInputPinSource.Direct && p.Direction == "InOut")
+            && SimaticMlPins.All(p => p.Direction is "Input" or "InOut");
 
-        internal JsonObject ToJson(bool inOutWriteAllowed = false, PlcInputAuditReference? caller = null) => new JsonObject
+        internal JsonObject ToJson(bool inOutWriteAllowed = false, PlcInputAuditReference? caller = null, bool includePins = true) => new JsonObject
         {
             ["blockPath"] = caller?.BlockPath ?? BlockPath, ["blockType"] = caller?.BlockType ?? BlockType,
             ["blockNumber"] = caller?.BlockNumber ?? BlockNumber, ["blockName"] = caller?.BlockName ?? BlockName,
@@ -158,7 +157,7 @@ namespace TiaMcpServer.Siemens
             ["network"] = Network, ["symbol"] = Symbol, ["graphRegion"] = GraphRegion,
             ["transitionName"] = TransitionName, ["transitionNumber"] = TransitionNumber,
             ["graphSequence"] = GraphSequence, ["graphOperationNumber"] = GraphOperationNumber,
-            ["callPins"] = new JsonArray(SimaticMlPins.Select(p => (JsonNode)p.ToJson()).ToArray()),
+            ["callPins"] = includePins ? new JsonArray(SimaticMlPins.Select(p => (JsonNode)p.ToJson()).ToArray()) : new JsonArray(),
         };
     }
 
@@ -223,14 +222,14 @@ namespace TiaMcpServer.Siemens
                 .Where(k => k.Length > 0).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
             if (allowedUsages is { Length: 0 }) throw new ArgumentException("allowedUsages requires at least one caller/callee pair.");
             AllowedUsages = allowedUsages?.Select(NormalizeAllowedUsage).ToArray();
-            BlockEnabled = blockEnabled || AllowedUsages != null;
+            BlockEnabled = IncludesArea(false) && (blockEnabled || AllowedUsages != null);
             BlockType = (blockType ?? "").Trim().ToUpperInvariant();
             BlockNumber = blockNumber;
             Language = (language ?? "").Trim().ToUpperInvariant();
-            if (AllowedUsages == null && blockEnabled && (BlockType != "FB" && BlockType != "FC" && BlockType != "OB"
+            if (AllowedUsages == null && BlockEnabled && (BlockType != "FB" && BlockType != "FC" && BlockType != "OB"
                 || BlockNumber < 1 || Language.Length == 0))
                 throw new ArgumentException("The enabled block rule requires FB, FC or OB, a positive block number and a language.");
-            CallPinEnabled = callPinEnabled || AllowedUsages != null;
+            CallPinEnabled = IncludesArea(false) && (callPinEnabled || AllowedUsages != null);
             CallBlockType = (callBlockType ?? "").Trim().ToUpperInvariant();
             CallBlockNumber = callBlockNumber;
             CallBlockName = (callBlockName ?? "").Trim();
@@ -330,18 +329,18 @@ namespace TiaMcpServer.Siemens
         internal static bool IsRead(string? access) => access is "Read" or "ReadAndSymbol";
         internal static bool IsWrite(string? access) => access is "Write" or "WriteAndSymbol" or "RW" or "ReadWriteAndSymbol";
 
-        internal static List<PlcInputAuditReference> DistinctReferences(IEnumerable<PlcInputAuditReference> references, bool isOutput = false)
+        internal static List<PlcInputAuditReference> DistinctReferences(IEnumerable<PlcInputAuditReference> references)
         {
             var distinct = references.GroupBy(r => (r.BlockPath, r.BlockType, r.BlockNumber, r.Language, r.Access, r.AccessComplete,
                 r.Location, r.Detail, r.Address, r.Origin, r.Absolute, r.ConfirmedUsage, r.Symbol,
-                r.GraphRegion, r.TransitionNumber, r.GraphSequence, r.HasOtherWrite, r.IsDirectPinWrite(isOutput),
+                r.GraphRegion, r.TransitionNumber, r.GraphSequence, r.HasOtherWrite, r.IsDirectInOutWrite,
                 r.CallPinTraceComplete)).Select(g => g.First()).ToList();
             // Native records identify a network. XML identifies the individual wire or token inside it.
             var xml = distinct.Where(r => r.Origin == "simaticML" && r.Absolute && r.Network.HasValue && r.ConfirmedUsage)
                 .ToLookup(MatchingAbsoluteAccess);
             return distinct.Where(r => r.Origin != "crossReference" || !r.Absolute || !r.Network.HasValue || !r.ConfirmedUsage
                 || !xml.Contains(MatchingAbsoluteAccess(r))
-                || xml[MatchingAbsoluteAccess(r)].Any(match => match.IsDirectPinWrite(isOutput))).ToList();
+                || xml[MatchingAbsoluteAccess(r)].Any(match => match.IsDirectInOutWrite)).ToList();
         }
 
         private static (string?, int?, string?, string?) MatchingAbsoluteAccess(PlcInputAuditReference r)
@@ -413,9 +412,9 @@ namespace TiaMcpServer.Siemens
         }
 
         private static (bool Allowed, bool Unconfirmed) PinWriteAssessment(PlcInputAuditReference reference,
-            ILookup<(string?, bool), PlcInputAuditReference> xmlByBlock, string? pointName, bool isOutput)
+            ILookup<(string?, bool), PlcInputAuditReference> xmlByBlock, string? pointName)
         {
-            if (reference.IsDirectPinWrite(isOutput)) return (true, false);
+            if (reference.IsDirectInOutWrite) return (true, false);
             // Native references can summarize a network rather than identify the individual wire.
             if (reference.Origin != "crossReference" || !IsWrite(reference.Access) || reference.BlockPath == null) return default;
             var networkKnown = reference.Network.HasValue && reference.Language != "GRAPH";
@@ -423,10 +422,10 @@ namespace TiaMcpServer.Siemens
                 .Where(r => !networkKnown || reference.Network == r.Network)
                 .Where(r => reference.Absolute ? reference.Address == r.Address : MatchesSymbol(reference, r, pointName))
                 .ToList();
-            if (!operands.Any(r => r.IsDirectPinWrite(isOutput))
-                || operands.Any(r => r.ConfirmedUsage && IsWrite(r.Access) && !r.IsDirectPinWrite(isOutput))) return default;
+            if (!operands.Any(r => r.IsDirectInOutWrite)
+                || operands.Any(r => r.ConfirmedUsage && IsWrite(r.Access) && !r.IsDirectInOutWrite)) return default;
             var complete = networkKnown && operands.All(r => r.NetworkScanComplete && r.ConfirmedUsage && r.AccessComplete
-                && (IsRead(r.Access) || r.IsDirectPinWrite(isOutput)));
+                && (IsRead(r.Access) || r.IsDirectInOutWrite));
             return (complete, !complete);
         }
 
@@ -441,18 +440,20 @@ namespace TiaMcpServer.Siemens
             };
             int used = 0, partial = 0, tags = 0, absoluteOnly = 0, callerFailures = 0, pinFailures = 0, graphFailures = 0;
             int safetyOnlyExcluded = 0, commentFailures = 0;
-            var rulesEnabled = BlockEnabled || CallPinEnabled || GraphEnabled;
             bool anyIncomplete = false;
             foreach (var point in points.Where(p => InRange(p.Span)).OrderBy(p => p.Span.Start).ThenBy(p => p.Name, StringComparer.Ordinal))
             {
+                var callerEnabled = !point.Span.IsOutput && BlockEnabled;
+                var pinEnabled = !point.Span.IsOutput && CallPinEnabled;
+                var allowedUsages = point.Span.IsOutput ? null : AllowedUsages;
                 if (point.Table == null) absoluteOnly++;
                 else tags++;
-                var references = DistinctReferences(point.References, point.Span.IsOutput);
+                var references = DistinctReferences(point.References);
                 var hasUse = references.Any(r => r.ConfirmedUsage);
                 var identityComplete = inventoryComplete && point.ReferencesComplete && point.SymbolScanComplete
                     && references.All(r => r.ConfirmedUsage);
                 var usageComplete = identityComplete && absoluteScanComplete && graphScanComplete && point.GraphSymbolScanComplete;
-                if (!hasUse && usageComplete && (!CallPinEnabled || callPinScanComplete))
+                if (!hasUse && usageComplete && (!pinEnabled || callPinScanComplete))
                 {
                     counts["UNUSED"]++;
                     if (point.HasSafetyUse) safetyOnlyExcluded++;
@@ -463,7 +464,7 @@ namespace TiaMcpServer.Siemens
                     && value.TryGetValue<string>(out _)).Select(c => c.Value!.GetValue<string>()).ToArray();
                 var excluded = CommentEnabled && comments.Any(comment =>
                     Keywords.Any(k => comment.IndexOf(k, StringComparison.OrdinalIgnoreCase) >= 0));
-                var (callers, coveredNative) = FindMatchingReferences(references, point.Name, AllowedUsages != null);
+                var (callers, coveredNative) = FindMatchingReferences(references, point.Name, allowedUsages != null);
                 var xmlByBlock = references.Where(r => r.Origin == "simaticML")
                     .ToLookup(r => (r.BlockPath, r.Absolute));
                 var allowedPinWrites = new HashSet<PlcInputAuditReference>();
@@ -513,7 +514,7 @@ namespace TiaMcpServer.Siemens
                     }
                     if (!point.SymbolScanComplete) reasons.Add("An XML symbol could not be resolved to a unique PLC tag identity.");
                     if (!absoluteScanComplete) reasons.Add("The absolute-address scan is incomplete.");
-                    if (CallPinEnabled && !callPinScanComplete) reasons.Add("The call-pin scan is incomplete.");
+                    if (pinEnabled && !callPinScanComplete) reasons.Add("The call-pin scan is incomplete.");
                     if (!graphScanComplete) reasons.Add("The GRAPH scan is incomplete.");
                     if (!point.GraphSymbolScanComplete) reasons.Add("A GRAPH symbol could not be resolved to a unique PLC tag identity.");
                 }
@@ -529,17 +530,18 @@ namespace TiaMcpServer.Siemens
                         => (reference.BlockType != null && reference.BlockType != rule.FbReadOnly.TargetBlockType ? 1 : 0)
                             + (reference.BlockNumber.HasValue && reference.BlockNumber != rule.FbReadOnly.TargetBlockNumber ? 1 : 0)
                             + (reference.Language != null && !string.Equals(reference.Language, rule.FbReadOnly.TargetLanguage, StringComparison.OrdinalIgnoreCase) ? 1 : 0);
-                    var callerOptions = AllowedUsages?.Where(rule => CallerDifferences(rule) == 0).ToList();
-                    var (pinWriteAllowed, pinWriteUnconfirmed) = PinWriteAssessment(reference, xmlByBlock, point.Name, point.Span.IsOutput);
+                    var callerOptions = allowedUsages?.Where(rule => CallerDifferences(rule) == 0).ToList();
+                    var (pinWriteAllowed, pinWriteUnconfirmed) = point.Span.IsOutput ? default
+                        : PinWriteAssessment(reference, xmlByBlock, point.Name);
                     if (pinWriteAllowed) allowedPinWrites.Add(reference);
                     if (!excluded && !reference.ConfirmedUsage)
                         reasons.Add($"{site}: the usage could not be confirmed.");
-                    if (CallPinEnabled && !excluded && !reference.CallPinTraceComplete)
+                    if (pinEnabled && !excluded && !reference.CallPinTraceComplete)
                     {
                         pinComplete = false;
                         reasons.Add($"{site}: the LAD contact output could not be traced unambiguously.");
                     }
-                    if (BlockEnabled && !excluded && reference.ConfirmedUsage)
+                    if (callerEnabled && !excluded && reference.ConfirmedUsage)
                     {
                         void CheckCaller(string field, string expected, string? actual)
                         {
@@ -553,7 +555,7 @@ namespace TiaMcpServer.Siemens
                         }
                         if (callerOptions == null || callerOptions.Count == 0)
                         {
-                            var closest = AllowedUsages?.OrderBy(CallerDifferences).First().FbReadOnly;
+                            var closest = allowedUsages?.OrderBy(CallerDifferences).First().FbReadOnly;
                             CheckCaller("blockType", closest?.TargetBlockType ?? BlockType, reference.BlockType);
                             CheckCaller("blockNumber", (closest?.TargetBlockNumber ?? BlockNumber).ToString(CultureInfo.InvariantCulture),
                                 reference.BlockNumber?.ToString(CultureInfo.InvariantCulture));
@@ -564,17 +566,17 @@ namespace TiaMcpServer.Siemens
                             callerComplete = callerUseComplete = false;
                             reasons.Add($"{site}: the caller block properties could not be confirmed.");
                         }
-                        if (AllowedUsages == null && pinWriteUnconfirmed)
+                        if (allowedUsages == null && pinWriteUnconfirmed)
                         {
                             callerComplete = callerUseComplete = false;
                             reasons.Add($"{site}: the native write could not be attributed exclusively to the verified FB/FC pin connection.");
                         }
-                        else if (AllowedUsages == null && IsWrite(reference.Access) && !pinWriteAllowed)
+                        else if (allowedUsages == null && IsWrite(reference.Access) && !pinWriteAllowed)
                         {
                             callerFail = callerUseFail = true;
                             useViolations.Add(Violation("caller", "NOT_READ_ONLY", $"{site}: {reference.Access} is not read-only.", reference));
                         }
-                        if (AllowedUsages == null && (!reference.AccessComplete || (!IsRead(reference.Access) && !IsWrite(reference.Access))))
+                        if (allowedUsages == null && (!reference.AccessComplete || (!IsRead(reference.Access) && !IsWrite(reference.Access))))
                         {
                             callerComplete = callerUseComplete = false;
                             reasons.Add($"{site}: unconfirmed access ({reference.Access ?? "undefined"}).");
@@ -582,7 +584,7 @@ namespace TiaMcpServer.Siemens
                     }
                     if (reference.GraphRegion != null)
                     {
-                        var graphLocation = reference.ToJson();
+                        var graphLocation = reference.ToJson(includePins: !point.Span.IsOutput);
                         graphLocation["inputAddress"] = point.Address;
                         graphLocation["inputName"] = point.Name;
                         graphLocations.Add(graphLocation);
@@ -600,7 +602,7 @@ namespace TiaMcpServer.Siemens
                     JsonObject AssessUse(bool callerFailed, bool callerConfirmed, string usePinStatus, bool pinUseComplete,
                         IEnumerable<JsonObject> rowViolations)
                     {
-                        var useCallerStatus = RuleStatus(BlockEnabled, callerFailed, callerConfirmed);
+                        var useCallerStatus = RuleStatus(callerEnabled, callerFailed, callerConfirmed);
                         var useCommentStatus = reference.ConfirmedUsage ? commentStatus : "NOT_EVALUATED";
                         var statuses = new[] { useCallerStatus, usePinStatus, useGraphStatus, useCommentStatus };
                         if (reference.ConfirmedUsage && commentViolation != null)
@@ -612,12 +614,12 @@ namespace TiaMcpServer.Siemens
                             ["status"] = statuses.Contains("FAIL") ? "FAIL" : statuses.Contains("INCOMPLETE") ? "INCOMPLETE"
                                 : statuses.Contains("PASS") ? "PASS" : "NOT_EVALUATED",
                             ["complete"] = !statuses.Contains("INCOMPLETE") && (excluded
-                                || (!BlockEnabled || callerConfirmed) && (!CallPinEnabled || pinUseComplete)),
+                                || (!callerEnabled || callerConfirmed) && (!pinEnabled || pinUseComplete)),
                             ["violations"] = new JsonArray(rowViolations.Select(v => v.DeepClone()).ToArray()),
                         };
                     }
 
-                    foreach (var pin in reference.SimaticMlPins)
+                    foreach (var pin in point.Span.IsOutput ? Array.Empty<PlcInputCallPin>() : reference.SimaticMlPins)
                     {
                         var connection = pin.ToJson();
                         connection["callerBlockName"] = reference.BlockName;
@@ -631,16 +633,15 @@ namespace TiaMcpServer.Siemens
                         var pinViolations = new List<JsonObject>();
                         bool rowCallerFail = callerUseFail, rowCallerComplete = callerUseComplete, rowPinFail = false;
                         var pinUseComplete = reference.ConfirmedUsage && pin.Confirmed
-                            && (AllowedUsages == null || callerIdentityComplete);
-                        if (CallPinEnabled && !excluded && reference.ConfirmedUsage)
+                            && (allowedUsages == null || callerIdentityComplete);
+                        if (pinEnabled && !excluded && reference.ConfirmedUsage)
                         {
-                            var wrongAreaDirection = pin.Direction == "Return"
-                                || pin.Direction == (point.Span.IsOutput ? "Input" : "Output");
-                            var wrongDirection = AllowedUsages == null && wrongAreaDirection;
+                            var wrongAreaDirection = pin.Direction is "Output" or "Return";
+                            var wrongDirection = allowedUsages == null && wrongAreaDirection;
                             bool wrongTarget = false, wrongPair = false;
                             if (pin.BlockNumber.HasValue)
                             {
-                                if (AllowedUsages == null)
+                                if (allowedUsages == null)
                                     wrongTarget = pin.BlockType != CallBlockType || pin.BlockNumber != CallBlockNumber
                                         || !string.Equals(pin.BlockName, CallBlockName, StringComparison.OrdinalIgnoreCase);
                                 else
@@ -649,7 +650,7 @@ namespace TiaMcpServer.Siemens
                                         && (!rule.CallPinTarget.TargetBlockNumber.HasValue || pin.BlockNumber == rule.CallPinTarget.TargetBlockNumber)
                                         && (rule.CallPinTarget.TargetBlockName == null || pin.BlockName == null
                                             || string.Equals(pin.BlockName, rule.CallPinTarget.TargetBlockName, StringComparison.OrdinalIgnoreCase));
-                                    wrongTarget = !AllowedUsages.Any(MatchesTarget);
+                                    wrongTarget = !allowedUsages.Any(MatchesTarget);
                                     var matchingPairs = callerOptions!.Where(MatchesTarget).ToList();
                                     wrongPair = !wrongTarget && matchingPairs.Count == 0;
                                     if (matchingPairs.Count > 0)
@@ -677,7 +678,7 @@ namespace TiaMcpServer.Siemens
                                 }
                             }
                             var description = $"{site}: {pin.BlockType} {pin.BlockName} ({pin.BlockNumber}) pin {pin.Pin} ({pin.Direction}).";
-                            if (wrongDirection) pinViolations.Add(Violation("callPin", point.Span.IsOutput ? "INPUT_OR_RETURN" : "OUTPUT_OR_RETURN", description, reference));
+                            if (wrongDirection) pinViolations.Add(Violation("callPin", "OUTPUT_OR_RETURN", description, reference));
                             if (wrongTarget) pinViolations.Add(Violation("callPin", "WRONG_CALLED_BLOCK", description, reference));
                             if (wrongPair) pinViolations.Add(Violation("callPin", "WRONG_CALL_PAIR",
                                 $"{description} The caller and call target do not match the same allowed pair.", reference));
@@ -688,17 +689,17 @@ namespace TiaMcpServer.Siemens
                                 pinComplete = false;
                                 reasons.Add($"{site}: call target or pin direction could not be confirmed.");
                             }
-                            else if (!rowPinFail && (AllowedUsages == null || !rowCallerFail && rowCallerComplete))
+                            else if (!rowPinFail && (allowedUsages == null || !rowCallerFail && rowCallerComplete))
                                 hasTargetConnection = true;
                         }
-                        var usePinStatus = RuleStatus(CallPinEnabled, rowPinFail, pinUseComplete);
+                        var usePinStatus = RuleStatus(pinEnabled, rowPinFail, pinUseComplete);
                         pinAssessments.Add(AssessUse(rowCallerFail, rowCallerComplete, usePinStatus, pinUseComplete,
                             useViolations.Concat(pinViolations)));
                     }
-                    var noPinStatus = CallPinEnabled && !excluded
+                    var noPinStatus = pinEnabled && !excluded
                         && (!reference.ConfirmedUsage || !reference.CallPinTraceComplete || reference.Origin != "simaticML")
                         ? "INCOMPLETE" : "NOT_EVALUATED";
-                    if (AllowedUsages != null && !excluded && pinAssessments.Count == 0 && !coveredNative.Contains(reference))
+                    if (allowedUsages != null && !excluded && pinAssessments.Count == 0 && !coveredNative.Contains(reference))
                     {
                         if (reference.Origin == "simaticML" && reference.ConfirmedUsage && reference.NetworkScanComplete
                             && reference.CallPinTraceComplete)
@@ -718,24 +719,23 @@ namespace TiaMcpServer.Siemens
                     assessments.Add(reference, (AssessUse(callerUseFail, callerUseComplete, noPinStatus,
                         noPinStatus != "INCOMPLETE", useViolations), pinAssessments));
                 }
-                if (CallPinEnabled && !excluded && hasUse && pinComplete && !hasTargetConnection)
+                if (pinEnabled && !excluded && hasUse && pinComplete && !hasTargetConnection)
                 {
                     pinFail = true;
-                    var direction = point.Span.IsOutput ? "Output" : "Input";
-                    var message = AllowedUsages == null
-                        ? $"No {direction} or InOut connection was found to {CallBlockType}{CallBlockNumber} {CallBlockName}."
+                    var message = allowedUsages == null
+                        ? $"No Input or InOut connection was found to {CallBlockType}{CallBlockNumber} {CallBlockName}."
                         : "No pin connection matched any allowed caller/callee pair.";
-                    Violation("callPin", point.Span.IsOutput ? "MISSING_TARGET_OUTPUT" : "MISSING_TARGET_INPUT", message);
+                    Violation("callPin", "MISSING_TARGET_INPUT", message);
                 }
 
                 var complete = excluded || (usageComplete && (!checkComment || !commentError)
-                    && (!BlockEnabled || callerComplete) && (!CallPinEnabled || pinComplete) && (!GraphEnabled || graphComplete));
+                    && (!callerEnabled || callerComplete) && (!pinEnabled || pinComplete) && (!GraphEnabled || graphComplete));
                 anyIncomplete |= !complete;
-                var callerStatus = RuleStatus(BlockEnabled, callerFail, callerComplete);
-                var pinStatus = RuleStatus(CallPinEnabled, pinFail, pinComplete);
+                var callerStatus = RuleStatus(callerEnabled, callerFail, callerComplete);
+                var pinStatus = RuleStatus(pinEnabled, pinFail, pinComplete);
                 var graphStatus = RuleStatus(GraphEnabled, graphFail, graphComplete);
                 var status = excluded ? "EXCLUDED" : callerFail || pinFail || graphFail || commentFail ? "FAIL" : !complete ? "INCOMPLETE"
-                    : rulesEnabled || checkComment ? "PASS" : "NOT_EVALUATED";
+                    : callerEnabled || pinEnabled || GraphEnabled || checkComment ? "PASS" : "NOT_EVALUATED";
                 counts[status]++;
                 if (!excluded && hasUse) used++;
                 if (status == "FAIL" && !complete) partial++;
@@ -750,8 +750,7 @@ namespace TiaMcpServer.Siemens
                     ["references"] = new JsonArray(references.Where(r => !coveredNative.Contains(r)).Select(reference =>
                     {
                         callers.TryGetValue(reference, out var caller);
-                        var result = reference.ToJson(!point.Span.IsOutput && allowedPinWrites.Contains(reference), caller);
-                        if (point.Span.IsOutput) result["pinWriteAllowed"] = allowedPinWrites.Contains(reference);
+                        var result = reference.ToJson(allowedPinWrites.Contains(reference), caller, includePins: !point.Span.IsOutput);
                         var assessment = assessments[reference];
                         result["assessment"] = assessment.Use;
                         var pins = (JsonArray)result["callPins"]!;

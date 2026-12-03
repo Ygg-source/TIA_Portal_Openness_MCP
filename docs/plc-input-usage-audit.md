@@ -25,12 +25,14 @@
 
 ## 检查规则
 
-- 缺失注释是固定规则。原生交叉引用或 SimaticML 确认有普通程序用法，且成功读取的各语言注释均为空白时，点状态为 `FAIL`，`violations` 返回 `rule: "comment"`、`code: "MISSING_INPUT_COMMENT"` 及对应地址区的缺少注释消息。任一语言有非空白文本即可满足规则。注释读取失败时，`commentStatus` 为 `INCOMPLETE`。无变量表归属的绝对地址没有项目变量注释可读，`commentStatus` 为 `NOT_EVALUATED`。
-- 调用者访问规则由 `fbRuleEnabled` 控制，默认要求所有参与审计的普通程序引用出现在 LAD FB81。同一块中的 STL 网络按 STL 判断。`Read`、`ReadAndSymbol` 以及仅归因到已确认引脚直连的写入也符合访问要求。I 点适用 `InOut`，O 点适用 `Output` 或 `InOut`。如果原生写入可能来自该连接但无法核实归属，报告会注明无法确认。其他写入继续判违规，未知访问类型影响完整性。
-- FB/FC 引脚规则由 `callPinRuleEnabled` 控制，默认关闭。启用时必须提供 `requiredCallBlockType`（`FB` 或 `FC`）、正整数 `requiredCallBlockNumber` 和非空 `requiredCallBlockName`。完整检查要求每点至少有一个目标块的合格引脚连接。I 点允许 Input、InOut，O 点允许 Output、InOut。Return 和其他 FB/FC 的引脚均违规。支持实参直连和 MCP 可核实的 LAD 常开、常闭触点链。触点操作数按 `Read` 检查调用者访问。
-- GRAPH 直接使用规则由 `graphTransitionRuleEnabled` 控制，默认关闭。该字段覆盖转换条件、前固定指令和后固定指令。直接使用 I/O 点符号或绝对地址的操作数及调用实参均判为违规。V20 FlgNet 的数组变量下标使用外层操作数的连线核实位置。下标按读取记录，属于当前 GRAPH 区域，外层操作数的调用引脚仍归外层。确认位于审计范围外的下标变量不会降低 I/O 点覆盖。步骤动作、联锁、监控仍适用已启用的调用者及引脚规则。
+O 点只检查 GRAPH 直接使用和变量注释。调用者及引脚规则只适用于 I 点。混合审计时，O 点的对应状态为 `NOT_EVALUATED`，引脚明细为空。
 
-传入非空 `allowedUsages` 数组可组合多组调用者 A 和被调用 FB/FC B。每组由原有形状的 `fbReadOnly` 和 `callPinTarget` 对象组成，替代直接调用的单组参数。A 按类型、编号及语言匹配。B 按类型及编号或名称匹配，同时填写编号和名称时两者都须匹配。两段的 `enabled` 分别控制本组的只读访问要求和 按地址区判定的引脚方向要求，A/B 身份和引脚连接仍须核实。单行完整满足任意一组即可通过组合检查。跨组返回 `WRONG_CALL_PAIR`，已确认没有 FB/FC 引脚连接返回 `MISSING_PAIRED_CALL_PIN`。无法确认的用法保留不完整状态。GRAPH 独立检查。用户配置示例见 Skill README。
+- 缺失注释是固定规则。原生交叉引用或 SimaticML 确认有普通程序用法，且成功读取的各语言注释均为空白时，点状态为 `FAIL`，`violations` 返回 `rule: "comment"`、`code: "MISSING_INPUT_COMMENT"` 及对应地址区的缺少注释消息。任一语言有非空白文本即可满足规则。注释读取失败时，`commentStatus` 为 `INCOMPLETE`。无变量表归属的绝对地址没有项目变量注释可读，`commentStatus` 为 `NOT_EVALUATED`。
+- 调用者访问规则由 `fbRuleEnabled` 控制，默认要求 I 点的普通程序引用出现在 LAD FB81。同一块中的 STL 网络按 STL 判断。`Read`、`ReadAndSymbol` 及已确认仅来自 `InOut` 直连的写入符合访问要求。如果原生写入可能来自该连接但无法核实归属，报告会注明无法确认。其他写入继续判违规，未知访问类型影响完整性。
+- FB/FC 引脚规则由 `callPinRuleEnabled` 控制，默认关闭。启用时必须提供 `requiredCallBlockType`（`FB` 或 `FC`）、正整数 `requiredCallBlockNumber` 和非空 `requiredCallBlockName`。完整检查要求每个 I 点至少有一个目标块的 Input 或 InOut 连接。Output、Return 和其他 FB/FC 的引脚均违规。支持实参直连和 MCP 可核实的 LAD 常开、常闭触点链。触点操作数按 `Read` 检查调用者访问。
+- GRAPH 直接使用规则由 `graphTransitionRuleEnabled` 控制，默认关闭。该字段覆盖转换条件、前固定指令和后固定指令。直接使用 I/O 点符号或绝对地址的操作数及调用实参均判为违规。V20 FlgNet 的数组变量下标使用外层操作数的连线核实位置。下标按读取记录，属于当前 GRAPH 区域，外层操作数的调用引脚仍归外层。确认位于审计范围外的下标变量不会降低 I/O 点覆盖。I 点在步骤动作、联锁和监控中的用法仍适用已启用的调用者及引脚规则。
+
+传入非空 `allowedUsages` 数组可为 I 点组合多组调用者 A 和被调用 FB/FC B。每组由原有形状的 `fbReadOnly` 和 `callPinTarget` 对象组成，替代直接调用的单组参数。A 按类型、编号及语言匹配。B 按类型及编号或名称匹配，同时填写编号和名称时两者都须匹配。两段的 `enabled` 分别控制本组的只读访问要求和 Input/InOut 方向要求，A/B 身份和引脚连接仍须核实。单行完整满足任意一组即可通过组合检查。跨组返回 `WRONG_CALL_PAIR`，已确认没有 FB/FC 引脚连接返回 `MISSING_PAIRED_CALL_PIN`。无法确认的用法保留不完整状态。GRAPH 独立检查。用户配置示例见 Skill README。
 
 工具通过 `PlcTag.CrossReferenceService` 读取原生引用，并从标准代码块的 SimaticML 提取位置、操作数、调用及引脚信息。符号根据全局作用域、变量表身份和原生引用核对。FB 类型从 `CallInfo` 及块清单识别，通过实例 DB 的类型归属核对单实例，并用调用者接口的声明区分多重实例和参数实例。SCL 中 `=>` 确认输出连接，缺少方向时可由已识别的被调用块接口确认。SCL 复合表达式中的操作数记录为程序引用，只有作为独立实参使用时才计入引脚直连。声明、定义及地址重叠关系等元数据不计作程序使用。原生交叉引用的定位粒度由 TIA 决定，XML 保留同一网络内各可区分用法。不可读的普通块、无法识别的连接和不受支持的格式会显式降低覆盖完整性。
 
@@ -61,7 +63,7 @@ STL 的 FB/FC 调用沿用 `callPinConnections`。从 `CallInfo` 获取目标、
 - `points` 返回变量身份、注释、`references`、`callPinConnections`、`graphLocations`、`violations`、`reasons` 和 `complete`。`table` 是变量表枚举时获取的完整路径，例如 `Sensors/Inputs`、`Software units/UnitA/Sensors/Inputs`。根表返回表名，无表归属的绝对地址返回空值。`callerRuleStatus` 亦保留为旧字段 `ruleStatus`。其余状态分别见 `commentStatus`、`callPinRuleStatus` 和 `graphDirectUseStatus`。引脚连接包含调用者、网络、被调用块、实例、引脚、方向及确认状态。GRAPH 位置包含区域、网络、转换名和编号（适用时）。前后固定指令的序号见 `graphOperationNumber`。
 - 每个解析位置和每个实际引脚都在 `references[].assessment` 或 `references[].callPins[].assessment` 中提供对应的规则状态、综合状态、完整性和原因。显示引脚行时取该引脚的判定。旧参数模式下，已确认没有引脚连接的位置，其行级引脚状态为 `NOT_EVALUATED`，仍按整个点检查是否缺少目标引脚连接。调用者违规按 `field` 分别给出 `blockType`、`blockNumber`、`language` 的 `expected` 和 `actual`，继续使用 `WRONG_CALLER` 代码。多组模式下，无匹配调用者时用差异最少的一组说明各字段差异。GRAPH 违规使用 `graphRegion` 区分三种位置。
 - 调用者 A 优先取 TIA 交叉引用，被调用 FB/FC、引脚和方向取 SimaticML。`references` 将已确认属于同一块、网络、符号和访问类型的交叉引用摘要归并到各 XML 位置。V20 中文交叉引用只给出前后永久指令及序号时，以同一块、区域、序号、符号和访问类型核对 SimaticML。匹配到同一导出网络的已确认操作数时保留实际网络及指令序号。无法可靠对应的交叉引用仍保留。`origin` 和 `callerOrigin` 分别标识位置及调用者身份的来源。不同 XML 位置和各实际引脚连接均保留，检查规则继续使用原证据。
-- `uncertaintyReasons` 单列影响确认的原因。引用的 `inOutWriteAllowed` 标记 I 点因 InOut 直连允许的访问，`pinWriteAllowed` 标记 O 点因 Output 或 InOut 直连允许的访问。`coverage.unreadableBlocks`、`coverage.incompleteBlocks` 和 `coverage.skippedFbBlocks` 返回对应的块名称、类型和编号，前两项附带程序文件夹路径及失败原因或网络解析问题。`unreadableBlocks` 也包含按需补读被调用块接口时的失败记录。`unreadableBlocks[].failureStage` 将导出失败标为 `export`，将导出后的读取或处理失败标为 `scan`。`reasonCode` 将可识别的 TIA 工程一致性拒绝标为 `inconsistent`。导出失败造成覆盖不完整时，HTML 显示块名称、编号、程序文件夹路径及库关联修复提示。导出后的读取或解析失败另列块身份及对应原因。
+- `uncertaintyReasons` 单列影响确认的原因。引用的 `inOutWriteAllowed` 标记 I 点因 InOut 直连允许的访问。`coverage.unreadableBlocks`、`coverage.incompleteBlocks` 和 `coverage.skippedFbBlocks` 返回对应的块名称、类型和编号，前两项附带程序文件夹路径及失败原因或网络解析问题。`unreadableBlocks` 也包含按需补读被调用块接口时的失败记录。`unreadableBlocks[].failureStage` 将导出失败标为 `export`，将导出后的读取或处理失败标为 `scan`。`reasonCode` 将可识别的 TIA 工程一致性拒绝标为 `inconsistent`。导出失败造成覆盖不完整时，HTML 显示块名称、编号、程序文件夹路径及库关联修复提示。导出后的读取或解析失败另列块身份及对应原因。
 - 已确认违规的点和总体结果优先返回 `FAIL`，覆盖不足时同时保留 `complete: false`、`coverage` 和 `warnings`。无已确认违规但检查不完整时为 `INCOMPLETE`。扫描完整且没有参与检查的点时，总体状态为 `UNUSED`。只有无变量表归属的绝对地址参与检查且可选规则均关闭时为 `NOT_EVALUATED`。完整满足适用规则时为 `PASS`。
 
 [Siemens V20 STEP 7 交叉引用接口说明](https://docs.tia.siemens.cloud/r/en-us/v20/tia-portal-openness-api-for-automation-of-engineering-workflows/tia-portal-openness-api/functions-for-accessing-the-data-of-a-plc-device/functions-for-accessing-plc-service/getting-cross-references-for-step7)

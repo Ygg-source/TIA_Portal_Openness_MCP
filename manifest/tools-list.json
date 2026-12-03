@@ -195,7 +195,7 @@
         "skipFbNames",
         "allowedUsages"
       ],
-      "description": "[L1][PLC-Software][READ-ONLY] Audit PLC I and Q addresses in the open project, including software units. Checks caller access, tag comments, FB/FC pins and direct GRAPH uses. I allows Input/InOut and Q allows Output/InOut when direction checking is enabled."
+      "description": "[L1][PLC-Software][READ-ONLY] Audit PLC I and Q addresses in the open project, including software units. Checks tag comments and direct GRAPH uses for I/O points. Caller access and FB/FC pin rules apply to I addresses only."
     },
     {
       "name": "BindUnifiedHmiButtonPressedTag",

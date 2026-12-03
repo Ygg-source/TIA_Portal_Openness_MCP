@@ -193,7 +193,7 @@ function Get-ViolationReasons($Violations) {
     }
 }
 
-function Get-AssessmentCells($Assessment, $Reference, $ShownReasons) {
+function Get-AssessmentCells($Assessment, $Reference, $ShownReasons, [bool]$IsOutput) {
     $reasons = @(Get-ViolationReasons $Assessment.violations)
     $ShownReasons.UnionWith([string[]]$reasons)
     $detail = @(
@@ -205,9 +205,14 @@ function Get-AssessmentCells($Assessment, $Reference, $ShownReasons) {
             } else { '未取得该用法的程序段号。' }
         }
     ) | Select-Object -Unique
+    $callerBadge = if ($IsOutput) { '<span class="gray">不适用</span>' } else {
+        StatusBadge ($Assessment.callerRuleStatus ?? 'NOT_EVALUATED') $data.configuration.fbRuleEnabled
+    }
+    $pinBadge = if ($IsOutput) { '<span class="gray">不适用</span>' } else {
+        StatusBadge ($Assessment.callPinRuleStatus ?? 'NOT_EVALUATED') $data.configuration.callPinRuleEnabled
+    }
     '<td>{0}</td><td>{1}</td><td>{2}</td><td>{3}</td><td>{4}</td>' -f
-        (StatusBadge ($Assessment.callerRuleStatus ?? 'NOT_EVALUATED') $data.configuration.fbRuleEnabled),
-        (StatusBadge ($Assessment.callPinRuleStatus ?? 'NOT_EVALUATED') $data.configuration.callPinRuleEnabled),
+        $callerBadge, $pinBadge,
         (StatusBadge ($Assessment.graphDirectUseStatus ?? 'NOT_EVALUATED') $data.configuration.graphTransitionRuleEnabled),
         (StatusBadge ($Assessment.status ?? 'NOT_EVALUATED')), (Html ($detail -join [Environment]::NewLine))
 }
@@ -223,6 +228,7 @@ foreach ($point in $data.points) {
     if ($point.status -cin 'EXCLUDED', 'UNUSED') { continue }
     if ($point.status -cnotin $countByStatus.Keys) { throw 'PLC 检查响应含无法识别的单点结果。' }
     $seen[$point.status]++
+    $isOutput = $point.address -match '^\s*%?Q'
     $comment = if ($point.commentStatus -ceq 'INCOMPLETE' -or
         ($point.comment -is [Collections.IDictionary] -and $point.comment.Contains('_error'))) {
         '无法确认'
@@ -277,15 +283,15 @@ foreach ($point in $data.points) {
                         $pinText = if ($pin.pin) { "$($pin.pin)（$direction）" } else { '无法确认' }
                         '<td>{0}</td><td>{1}</td>' -f (Html $callee), (Html $pinText)
                     } else { '<td>—</td><td>—</td>' }
-                    $baseCells + $pinCells + (Get-AssessmentCells $pin.assessment $ref $shownReasons)
+                    $baseCells + $pinCells + (Get-AssessmentCells $pin.assessment $ref $shownReasons $isOutput)
                 }
             } else {
-                $baseCells + '<td>—</td><td>—</td>' + (Get-AssessmentCells $ref.assessment $ref $shownReasons)
+                $baseCells + '<td>—</td><td>—</td>' + (Get-AssessmentCells $ref.assessment $ref $shownReasons $isOutput)
             }
         }
     )
     if ($uses.Count -eq 0) {
-        $uses = @('<td>—</td><td>—</td><td>—</td><td>—</td>' + (Get-AssessmentCells $null $null $shownReasons))
+        $uses = @('<td>—</td><td>—</td><td>—</td><td>—</td>' + (Get-AssessmentCells $null $null $shownReasons $isOutput))
     }
     $pointDetail = @(
         if ($point.references.Count -gt 0 -and $null -eq $point.references[0].assessment) {

@@ -413,7 +413,7 @@ namespace TiaMcpServer.Siemens
                                 GraphRegion = match.GraphRegion, GraphSequence = match.GraphSequence, GraphOperationNumber = match.GraphOperationNumber,
                                 TransitionName = match.TransitionName, TransitionNumber = match.TransitionNumber,
                             };
-                            if (match.Pins.Count != 0)
+                            if (match.Pins.Count != 0 && owners.Any(owner => !owner.Span.IsOutput))
                             {
                                 reference.CallPins.AddRange(match.Pins);
                                 callReferences.Add((reference, match.Access == "Unknown"));

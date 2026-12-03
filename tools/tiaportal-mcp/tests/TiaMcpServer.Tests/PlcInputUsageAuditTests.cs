@@ -843,33 +843,36 @@ namespace TiaMcpServer.Tests
                     CallPinTarget = new PlcInputAuditPinRule { Enabled = true, TargetBlockType = "FC", TargetBlockNumber = 20 },
                 },
             });
-            foreach (var (direction, access) in new[] { ("Output", "Write"), ("InOut", "RW"), ("Input", "Read"), ("Return", "Write") })
-            {
-                var reference = Ref("FB", 81, "LAD", access);
-                reference.Origin = "simaticML";
-                reference.NetworkScanComplete = true;
-                reference.CallPins.Add(new PlcInputCallPin { BlockType = "FC", BlockNumber = 20, BlockName = "Target",
-                    Pin = "Value", Direction = direction });
-                var point = Point("OutputTag", "%Q0.0", reference);
-                var expected = direction is "Output" or "InOut" ? "PASS" : "FAIL";
-                check(Status(Row(Report(audit, point), "OutputTag")) == expected
-                    && Status(Row(Report(paired, point), "OutputTag")) == expected, $"I/O audit: Q {direction} in both rule modes");
-                if (direction == "Output")
-                {
-                    var input = Point("InputTag", "%I0.0", reference);
-                    var mixed = Report(audit, input, point);
-                    check(mixed["checkedInputCount"]!.GetValue<int>() == 2 && Status(Row(mixed, "InputTag")) == "FAIL"
-                        && Status(Row(mixed, "OutputTag")) == "PASS", "I/O audit: mixed result applies each area's pin policy");
+            var reference = Ref("FB", 82, "LAD", "Write");
+            reference.Origin = "simaticML";
+            reference.NetworkScanComplete = true;
+            reference.CallPinTraceComplete = false;
+            reference.CallPins.Add(new PlcInputCallPin { BlockType = "FC", BlockNumber = 21, BlockName = "Other",
+                Pin = "Value", Direction = "Return" });
+            var output = Point("OutputTag", "%Q0.0", reference);
+            var input = Point("InputTag", "%I0.0", reference);
+            var mixed = Report(audit, input, output);
+            var outputRow = Row(mixed, "OutputTag");
+            check(mixed["checkedInputCount"]!.GetValue<int>() == 2 && Status(Row(mixed, "InputTag")) == "FAIL"
+                && Status(outputRow) == "PASS" && outputRow["callerRuleStatus"]!.ToString() == "NOT_EVALUATED"
+                && outputRow["callPinRuleStatus"]!.ToString() == "NOT_EVALUATED"
+                && outputRow["callPinConnections"]!.AsArray().Count == 0
+                && outputRow["references"]![0]!["callPins"]!.AsArray().Count == 0,
+                "I/O audit: mixed configuration applies caller and pin rules only to I addresses");
 
-                    reference.HasOtherWrite = true;
-                    check(Row(Report(audit, point), "OutputTag")["callerRuleStatus"]!.ToString() == "FAIL",
-                        "I/O audit: a separate write is still a caller violation");
-                    reference.HasOtherWrite = false;
-                    reference.GraphRegion = "Transition";
-                    check(Row(Report(audit, point), "OutputTag")["graphDirectUseStatus"]!.ToString() == "FAIL",
-                        "I/O audit: direct Q use in GRAPH is checked independently of pin direction");
-                }
-            }
+            reference.CallPins.Clear();
+            var pairedReport = paired.Summarize(new[] { output }, Array.Empty<string>(), true, true, callPinScanComplete: false);
+            check(Status(Row(pairedReport, "OutputTag")) == "PASS" && pairedReport["complete"]!.GetValue<bool>(),
+                "I/O audit: Q-only paired configuration does not require pin coverage or a pin connection");
+
+            reference.GraphRegion = "Transition";
+            output.Comment.Clear();
+            outputRow = Row(Report(audit, output), "OutputTag");
+            check(Status(outputRow) == "FAIL" && outputRow["graphDirectUseStatus"]!.ToString() == "FAIL"
+                && outputRow["commentStatus"]!.ToString() == "FAIL"
+                && outputRow["violations"]!.AsArray().Select(v => v!["code"]!.ToString())
+                    .ToHashSet().SetEquals(new[] { "DIRECT_GRAPH_INPUT", "MISSING_INPUT_COMMENT" }),
+                "I/O audit: Q points still enforce GRAPH and missing comments");
         }
 
         private static string Unit(string body)

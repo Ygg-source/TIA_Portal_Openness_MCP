@@ -1,6 +1,6 @@
 ---
 name: audit-plc-input-usage
-description: 用 TIA Portal V20 MCP 按 JSON 配置只读审计单个工程的 PLC I/O 点，检查调用者、FB/FC 引脚与 GRAPH 直接使用，生成中文 HTML。适用于 PLC 输入点、输出点和 FB81 只读检查。
+description: 用 TIA Portal V20 MCP 按 JSON 配置只读审计单个工程的 PLC I/O 点，检查 I/O 点的 GRAPH 直接使用和注释，并对 I 点检查调用者与 FB/FC 引脚，生成中文 HTML。适用于 PLC 输入点、输出点和 FB81 只读检查。
 ---
 
 # 检查 PLC I/O 点使用情况
@@ -15,7 +15,7 @@ description: 用 TIA Portal V20 MCP 按 JSON 配置只读审计单个工程的 P
    pwsh.exe -NoProfile -File "<技能目录>\scripts\Read-AuditConfig.ps1" -Path "<所选 JSON>"
    ~~~
 
-4. 调用 TIA MCP 的 Bootstrap，确认 ready、Openness 可用、tiaVersionInUse 为 20，并记录连接及工程绑定状态。核对 AuditPlcInputUsage 已注册。工具未直接列出时，使用 FindTools 发现确切签名，再用 CallTool 调用。配置含 `allowedUsages` 时须确认签名支持该参数。范围含 Q 地址时，确认工具的地址说明明确支持 Q 区。V20、工具或所需参数不可用时停止。
+4. 调用 TIA MCP 的 Bootstrap，确认 ready、Openness 可用、tiaVersionInUse 为 20，并记录连接及工程绑定状态。核对 AuditPlcInputUsage 已注册。工具未直接列出时，使用 FindTools 发现确切签名，再用 CallTool 调用。配置含 `allowedUsages` 时须确认签名支持该参数。范围含 Q 地址时，确认工具的地址说明明确支持 Q 区，且工具描述注明调用者、引脚规则仅适用于 I 点。V20、工具或所需参数不可用时停止。
 5. 调用 GetProject 获取当前 MCP 实例中打开的工程及路径。同时用 ListPortalProcessProjects 核对其他 TIA 实例中的工程。GetProject 在未连接时可能返回空列表。进程枚举失败、结果截断或存在无法检查的实例时，不能据此认定没有打开的工程。
 6. 仅检查一个工程，按以下分支执行，然后用 GetState 与 GetProject 回读目标。
 
@@ -26,10 +26,10 @@ description: 用 TIA Portal V20 MCP 按 JSON 配置只读审计单个工程的 P
 
 7. 调用 GetProjectTree，只从目标工程树提取实际的 PlcSoftware 节点和可用软件对象路径。工程文件路径与 PLC Software 对象路径分别使用。
 8. 按 JSON 的 plc.softwarePath 精确匹配 PLC 软件。配置留空且只有一个 PLC Software 时自动选择。有多套时列出可用路径并询问。无 PLC、路径不存在或不能唯一对应节点时停止并说明原因。
-9. 把选定的软件对象路径填入 toolArguments.softwarePath，按其余参数调用一次 AuditPlcInputUsage。配置含 `allowedUsages` 时原样传递 `fbReadOnly` 和 `callPinTarget` 组合，由 MCP 判定单行是否命中任意一整组。旧配置沿用单组调用者和引脚规则。启用引脚方向限制时，I 点允许指定 FB/FC 的 Input、InOut，O 点允许 Output、InOut。I 点可使用 MCP 已确认的常开、常闭触点连接。O 点经确认仅由 Output 或 InOut 直连产生的写入满足调用者访问规则。MCP 负责 GRAPH 转换条件及前后固定指令，以及 STL 的读、写、调用引脚、SET 和 SAVE。固定排除 Know-how protected、ProDiag OB、ProDiag FB、系统和安全程序以及工艺对象交叉引用。所有结果以 MCP 为准。保留 INCOMPLETE 和覆盖不完整标志，禁止自行阅读程序补判或根据 Call Wire 重算引脚判定。
-10. 用完整响应生成 HTML。对所选 PLC 调用 GetBlocksWithHierarchy，获取调用目标的块身份与保护状态，仅用于确定报告可展示的 B 目标。审计响应与块清单分别保存为本次临时 JSON。直接返回时原样保存。响应携带 meta.exportId 时，在同一 MCP 会话用 SaveExport(raw=true) 写入新文件。SaveExport 不可用时，从偏移 0 用 GetExport 按 nextOffset 读到 eof=true，原样拼接并核对字符总长。截断的审计响应不能出报告。块清单取不到时，在答复中说明 B 目标与引脚的显示限制，报告仍保留 MCP 的引脚结论。
+9. 把选定的软件对象路径填入 toolArguments.softwarePath，按其余参数调用一次 AuditPlcInputUsage。配置含 `allowedUsages` 时原样传递 `fbReadOnly` 和 `callPinTarget` 组合，由 MCP 判定单行是否命中任意一整组。旧配置沿用单组调用者和引脚规则。调用者和引脚规则仅适用于 I 点。启用引脚方向限制时，I 点允许指定 FB/FC 的 Input、InOut，也可使用 MCP 已确认的常开、常闭触点连接。O 点只检查 GRAPH 直接使用和注释。MCP 负责 GRAPH 转换条件及前后固定指令，以及 STL 的读、写、调用引脚、SET 和 SAVE。固定排除 Know-how protected、ProDiag OB、ProDiag FB、系统和安全程序以及工艺对象交叉引用。所有结果以 MCP 为准。保留 INCOMPLETE 和覆盖不完整标志，禁止自行阅读程序补判或根据 Call Wire 重算引脚判定。
+10. 用完整响应生成 HTML。审计包含 I 点时，对所选 PLC 调用 GetBlocksWithHierarchy，获取调用目标的块身份与保护状态，用于确定报告可展示的 B 目标。审计响应与适用的块清单分别保存为本次临时 JSON。直接返回时原样保存。响应携带 meta.exportId 时，在同一 MCP 会话用 SaveExport(raw=true) 写入新文件。SaveExport 不可用时，从偏移 0 用 GetExport 按 nextOffset 读到 eof=true，原样拼接并核对字符总长。截断的审计响应不能出报告。需要块清单但取不到时，在答复中说明 B 目标与引脚的显示限制，报告仍保留 MCP 的引脚结论。
 
-   对所有 I/O 点，调用者 A 优先取 TIA 交叉引用，被调用 FB/FC B、实参引脚和方向取 SimaticML。报告使用 MCP 合并后的引用。对旧响应，只在同一普通程序块、网络和访问类型下可靠对应的简单符号引用中合并交叉引用摘要与解析位置。保留不同位置、各实际引脚连接及 MCP 的原判定。
+   调用者 A 优先取 TIA 交叉引用。I 点的被调用 FB/FC B、实参引脚和方向取 SimaticML。O 点的位置检查和引脚检查列显示“不适用”，保留供 GRAPH 定位的程序位置。报告使用 MCP 合并后的引用。对旧响应，只在同一普通程序块、网络和访问类型下可靠对应的简单符号引用中合并交叉引用摘要与解析位置。保留不同位置、各实际引脚连接及 MCP 的原判定。
 
    每个位置或实际引脚单独成行，分别使用 `references[].assessment` 或 `references[].callPins[].assessment`。程序位置显示“程序段 XX”。同一行的不同违规各列一条原因，调用者区分块类型、编号、语言，GRAPH 区分转换条件、前固定指令、后固定指令。前后固定指令的位置使用 MCP 核对得到的程序段及指令序号。每个 I/O 点只形成一组明细，综合结果和七项统计使用 MCP 的点级数据。旧响应包含 UNUSED 时跳过这些项，只显示 unusedCount。没有解析到使用位置时仍保留 MCP 的点级状态。
 
@@ -39,6 +39,6 @@ description: 用 TIA Portal V20 MCP 按 JSON 配置只读审计单个工程的 P
    pwsh.exe -NoProfile -File "<技能目录>\scripts\New-AuditReport.ps1" -ResultPath "<完整审计响应>" -ConfigPath "<步骤 3 的 configPath>" -ExpectedConfigSha256 "<步骤 3 的 configSha256>" -BlockInventoryPath "<完整块清单响应>"
    ~~~
 
-   只有块清单不可用时省略 -BlockInventoryPath。使用步骤 3 的配置路径和摘要值。配置内容变化时停止生成，重新确认配置后再审计。保存原始响应时使用工具或文件 API，避免将结果和注释插入命令文本。
+   仅审计 O 点或块清单不可用时省略 -BlockInventoryPath。使用步骤 3 的配置路径和摘要值。配置内容变化时停止生成，重新确认配置后再审计。保存原始响应时使用工具或文件 API，避免将结果和注释插入命令文本。
 11. 报告生成后或检查提前结束时执行清理，包括打开工程、审计或生成报告失败的情况。先对本次成功打开且仍为当前目标的工程调用 CloseProject(closeForeignProject=false)，无需保存。仅对本次用 ConnectIsolated 启动的实例调用 Disconnect；即使关闭工程失败，也尝试释放本次隔离实例。原先已打开的工程和原有实例保持运行。回读 GetState，并用 ListPortalProcessProjects 核对已记录的专用实例 PID 是否退出。断开后可短暂等待该 PID 退出，再用 ListPortalProcessProjects 复查；无法确认退出时如实报告。最后清理本次创建的临时载荷，保留用户配置和历史报告。
 12. 返回 HTML 路径及检测、合格、不合格、无法确认、未评价、注释排除、未使用七项统计。保留覆盖不完整的说明。答复和 HTML 均不附带原始诊断、工艺对象交叉引用或调试数据。

@@ -30,11 +30,11 @@ pwsh.exe -NoProfile -File "<技能目录>\scripts\Read-AuditConfig.ps1" -Initial
 | scope.skipFbBlocks | FB 正整数编号与完整名称的混合数组，例如 [120, "Feedback_Check"]。名称精确匹配，忽略大小写。 |
 | checks.commentExclusion.enabled | true 时按注释关键词排除。已使用变量缺少注释的检查始终启用。 |
 | checks.commentExclusion.keywords | 字符串数组。任一语言的注释包含任一关键词即排除，忽略大小写。 |
-| checks.fbReadOnly.enabled | true 时检查是否在指定调用者中只读使用。经 MCP 核实的 InOut 直连允许读写。 |
+| checks.fbReadOnly.enabled | true 时检查 I 点是否在指定调用者中只读使用。经 MCP 核实的 InOut 直连允许读写。 |
 | checks.fbReadOnly.targetBlockType | 启用时填 FB、FC 或 OB。默认 FB。 |
 | checks.fbReadOnly.targetBlockNumber | 启用时填正整数块编号。默认 81。 |
 | checks.fbReadOnly.targetLanguage | 启用时填编程语言。默认 LAD。 |
-| checks.callPinTarget.enabled | true 时检查目标 B 的引脚连接。每点至少要有一处合格连接。I 点允许 Input、InOut，O 点允许 Output、InOut。接到其他 FB/FC 或 Return 引脚判为不合格。 |
+| checks.callPinTarget.enabled | true 时检查 I 点到目标 B 的引脚连接。每个 I 点至少要有一处 Input 或 InOut 合格连接。接到其他 FB/FC 或 Output、Return 引脚判为不合格。 |
 | checks.callPinTarget.targetBlockType | 启用时填 FB 或 FC。停用时可留空。 |
 | checks.callPinTarget.targetBlockNumber | 启用时填 B 的正整数块编号。停用时可填 null。 |
 | checks.callPinTarget.targetBlockName | 启用时填 B 在 TIA 工程中的实际完整名称。停用时可留空。 |
@@ -43,7 +43,7 @@ pwsh.exe -NoProfile -File "<技能目录>\scripts\Read-AuditConfig.ps1" -Initial
 | report.outputDirectory | 填本机完整目录路径。留空时使用 Windows 文档目录下的 TIA-PLC-Input-Audit-Reports。JSON 中可写 D:/Reports/TIA 或 D:\\Reports\\TIA。 |
 | report.fileNamePrefix | HTML 文件名前缀。脚本自动加时间戳和扩展名。 |
 
-启用 B 规则时，将 callPinTarget.enabled 改为 true，并在同一个对象中填写目标的实际类型、编号和名称。三个字段都须匹配同一块。调用者 A 仍由 fbReadOnly 控制。I 点允许 Input、InOut，O 点允许 Output、InOut。I 点经 MCP 确认的常开或常闭触点连到目标 Input、InOut 时同样合格。O 点经确认仅由 Output 或 InOut 直连产生的写入符合调用者访问规则。报告沿用 MCP 的最终结论和实际引脚。GRAPH 的三个区域及 STL 的读取、写入、SET、SAVE 和调用引脚均由 MCP 检查。
+启用 B 规则时，将 callPinTarget.enabled 改为 true，并在同一个对象中填写目标的实际类型、编号和名称。三个字段都须匹配同一块。调用者 A 仍由 fbReadOnly 控制。I 点允许 Input、InOut。O 点只检查 GRAPH 直接使用和变量注释。I 点经 MCP 确认的常开或常闭触点连到目标 Input、InOut 时同样合格。报告沿用 MCP 的最终结论和实际引脚。GRAPH 的三个区域及 STL 的读取、写入、SET、SAVE 和调用引脚均由 MCP 检查。
 
 ## 配置多组 A/B 规则
 
@@ -64,7 +64,7 @@ pwsh.exe -NoProfile -File "<技能目录>\scripts\Read-AuditConfig.ps1" -Initial
 ]
 ```
 
-单行命中任意一整组即通过组合检查。A 匹配类型、编号和语言。B 匹配类型，再按编号或不区分大小写的完整名称匹配，同时提供两者时都须匹配。每组的 `fbReadOnly.enabled` 控制是否检查访问方式，按该地址区处理已核实的引脚直连写入。每组的 `callPinTarget.enabled` 控制是否按地址区检查引脚方向。A/B 身份和 MCP 确认的引脚连接均须匹配同一组。已确认没有符合要求连接的行不合格，无法核实的行保留无法确认。GRAPH 规则继续独立配置。省略 `allowedUsages` 时继续读取旧的单组字段。
+I 点的单行命中任意一整组即通过组合检查。A 匹配类型、编号和语言。B 匹配类型，再按编号或不区分大小写的完整名称匹配，同时提供两者时都须匹配。每组的 `fbReadOnly.enabled` 控制是否检查访问方式，已核实的 InOut 直连允许读写。每组的 `callPinTarget.enabled` 控制是否限制引脚为 Input 或 InOut。A/B 身份和 MCP 确认的引脚连接均须匹配同一组。已确认没有符合要求连接的行不合格，无法核实的行保留无法确认。GRAPH 规则继续独立配置。省略 `allowedUsages` 时继续读取旧的单组字段。
 
 ## 使用外部 JSON
 
@@ -80,7 +80,7 @@ pwsh.exe -NoProfile -File "<技能目录>\scripts\Read-AuditConfig.ps1" -Path "D
 
 报告首页显示工程、PLC、CPU 型号、订货号、范围和检查时间。CPU 型号和订货号仅供核对。检测总数使用 MCP 的 checkedInputCount，等于合格、不合格、无法确认、未评价之和。同一审计点即使有多处违规，也只计一次。注释排除和未使用单独计数。MCP 确认未使用的 I/O 点只计入 unusedCount。旧响应若含 UNUSED 明细，生成报告时跳过。无法确认使用情况的 I/O 点仍留在明细与检测统计中。
 
-每个程序位置和实际引脚单独一行，编号显示为“程序段 XX”。位置、引脚、GRAPH、行结果和行原因使用 MCP 的对应判定。一个位置同时有多种违规时，每种原因单独列出。调用者的块类型、编号、编程语言各自显示要求和实际值。GRAPH 原因区分转换条件、前固定指令和后固定指令。I/O 点综合结果每点只显示一次，并补充尚未在行内展示的原因。旧版 MCP 只有点级判定时，I/O 点综合结果列保留该判定。绿色为合格，红色为不合格，黄色为无法确认，灰色为未启用或未评价。
+每个程序位置和实际引脚单独一行，编号显示为“程序段 XX”。位置、引脚、GRAPH、行结果和行原因使用 MCP 的对应判定。O 点的位置检查和引脚检查显示“不适用”，GRAPH 违规位置仍可查看。一个位置同时有多种违规时，每种原因单独列出。调用者的块类型、编号、编程语言各自显示要求和实际值。GRAPH 原因区分转换条件、前固定指令和后固定指令。I/O 点综合结果每点只显示一次，并补充尚未在行内展示的原因。旧版 MCP 只有点级判定时，I/O 点综合结果列保留该判定。绿色为合格，红色为不合格，黄色为无法确认，灰色为未启用或未评价。
 
 MCP 确认已使用的变量缺少注释时，注释列显示“无注释”，综合结果为“不合格”，原因列显示“I/O 点缺少注释。”。同一点的其他问题也会展示。注释读取失败时，注释列显示“无法确认”。
 
