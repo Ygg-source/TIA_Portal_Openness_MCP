@@ -200,6 +200,25 @@ $usageArguments = if ($config.checks.Contains('allowedUsages')) {
     Read-SingleUsageRules $config.checks
 }
 
+if ($config.checks.Contains('hmiConnectionMappings')) {
+    $mappings = $config.checks.hmiConnectionMappings
+    if ($mappings -isnot [Collections.IDictionary]) {
+        InvalidField '$.checks.hmiConnectionMappings' '填写以 HMI 软件路径为键的 JSON 对象。'
+    }
+    foreach ($entry in $mappings.GetEnumerator()) {
+        if ([string]::IsNullOrWhiteSpace($entry.Key) -or $entry.Value -isnot [Collections.IDictionary] -or $entry.Value.Count -eq 0) {
+            InvalidField '$.checks.hmiConnectionMappings' '每个 HMI 软件路径至少填写一组连接名和目标 PLC 软件路径。'
+        }
+        foreach ($connection in $entry.Value.GetEnumerator()) {
+            if ([string]::IsNullOrWhiteSpace($connection.Key) -or $connection.Value -isnot [string] -or
+                [string]::IsNullOrWhiteSpace($connection.Value)) {
+                InvalidField '$.checks.hmiConnectionMappings' '连接名和目标 PLC 软件路径均须为非空字符串。'
+            }
+        }
+    }
+    if ($mappings.Count -ne 0) { $usageArguments.hmiConnectionMappings = $mappings }
+}
+
 $graphEnabled = $true
 if ($config.checks.Contains('graphDirectUse')) {
     if ($config.checks.graphDirectUse -isnot [Collections.IDictionary]) {

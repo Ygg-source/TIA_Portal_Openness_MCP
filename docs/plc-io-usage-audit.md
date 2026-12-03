@@ -54,15 +54,17 @@ STL 的 FB/FC 调用沿用 `callPinConnections`。从 `CallInfo` 获取目标、
 
 ## HMI 绑定
 
-同一次调用读取工程中 Openness 可访问的 Classic `HmiTarget` 和 Unified `HmiSoftware`，覆盖设备组、未分组设备以及各级分组内的变量表。Unified 优先批量读取绑定属性，批量失败时逐项定位原因。连接按各 HMI 自己的连接清单查找。集成连接读取 PLC 伙伴和站点，Unified 非集成连接读取 `InitialAddress.PlcAddress`，并与 PLC 的工程组态 IPv4 地址唯一匹配。Classic 通过可访问的动态属性读取连接、控制器变量和逻辑地址。V20 未公开连接归属或变量属性时，报告相应缺口。相同连接名可以出现在不同 HMI 上。
+同一次调用读取工程中 Openness 可访问的 Classic `HmiTarget` 和 Unified `HmiSoftware`，覆盖设备组、未分组设备以及各级分组内的变量表。Unified 优先批量读取绑定属性，批量失败时逐项定位原因。Classic 变量绑定属性读取失败时，直接将已枚举的变量表对象导出为临时 SimaticML，按变量名读取 `Connection`、`ControllerTag`、`LogicalAddress` 及寻址方式。每张表最多导出一次，保留完整分组路径。导出失败、导出与枚举不一致或变量绑定仍缺失时，保留覆盖缺口及已确认的匹配。
 
-确认连接属于当前审计 PLC 后，绝对绑定直接解析地址，符号绑定使用该 PLC 的变量表查询 `LogicalAddress`。同一 PLC 中符号重名、连接端点重名、同一端点地址对应多个 PLC、符号缺失或两种地址读数冲突时，报告原因。无法从变量表解析且没有可识别地址的 DB 或 UDT 成员绑定也会列入缺口。HMI 绑定匹配要求区域、起始位及宽度一致，例如 `QX02501.7` 与 `%Q2501.7` 等价，`%QB2501` 则保留其自己的字节地址记录。
+连接按各 HMI 自己的连接清单查找。集成连接读取 PLC 伙伴和站点，非集成连接按工程组态 IPv4 唯一匹配。Classic 未公开伙伴时，可用可选参数 `hmiConnectionMappings` 提供经工程证据核实的映射，例如 `{"HMI站点/HMI_RT_1":{"PLC_1":"PLC站点/CPU"}}`。键为 HMI 软件完整路径，值按连接名指向 PLC 软件路径，也接受能唯一匹配的 PLC 软件名。映射与原生伙伴信息冲突、无法唯一匹配目标或缺少可验证的伙伴时，保留 `INCOMPLETE`。不同 HMI 的同名连接分别解析。
+
+确认连接属于当前审计 PLC 后，绝对绑定直接解析地址，符号绑定使用该 PLC 的变量表查询 `LogicalAddress`。重名、符号缺失和地址读数冲突均报告原因。Classic 绑定若能由完整块清单确认其根符号为唯一的 DB，且没有 I/O 地址或同名 PLC 变量冲突，则计为非 I/O。其余未解析的成员绑定保留缺口。HMI 绑定匹配要求区域、起始位及宽度一致，例如 `QX02501.7` 与 `%Q2501.7` 等价，`%QB2501` 保留其自己的字节地址记录。
 
 HMI 绑定表示 HMI 工程配置了 PLC 地址关联。画面使用和运行时访问不在本次检查范围内。程序引用、注释、调用者、FB/FC 引脚和 GRAPH 的判定仍沿用程序审计证据。
 
 - `points[].hmiBindings` 保留全部匹配，字段包括 `hmiSoftware`、`hmiSoftwarePath`、`tagTablePath`、`tagName`、`connection`、`plcName`、`plcTag`、`address` 和 `resolvedAddress`。`bindingKind` 为 `absoluteAddress` 或 `plcSymbol`。只有 HMI 绑定的地址也会出现在 `points` 中。
 - `hmiScan` 返回 `status`、`complete` 和 `issues[]`（含 `code`、`source`、`reason`）。`FOUND` 表示完整且在范围内发现绑定，`NOT_FOUND` 表示完整且未发现，`INCOMPLETE` 表示仍有缺口，`NO_SUPPORTED_HMI` 表示工程枚举完成且没有受支持的软件对象。点级 `hmiBindingStatus` 可以在整体扫描尚未完成时显示 `FOUND`，以保留已核实证据。
-- HMI 统计字段为 `softwareCount`、`successfulSoftwareCount`、`failedSoftwareCount`、`variableCount`、`resolvedBindingCount`、`unresolvedBindingCount` 和 `matchedBindingCount`。成功解析数覆盖选定 PLC 的 I/Q 地址，范围内匹配数只统计与审计范围相交的绑定。属于其他已核实 PLC 的绑定不纳入该 PLC 的地址解析统计。
+- HMI 统计字段包括软件数、`tagTableCount`、`xmlFallbackTableCount`、`variableCount`、`resolvedBindingCount`、`unresolvedBindingCount` 和 `matchedBindingCount`。表数包含已枚举的空表。成功解析数覆盖选定 PLC 的 I/Q 地址，范围内匹配数只统计与审计范围相交的绑定。属于其他已核实 PLC 的绑定不纳入该 PLC 的地址解析统计。
 - `plcProgramComplete` 表示原有 PLC 程序覆盖完整性。顶层 `complete` 同时反映 PLC 程序和 HMI 覆盖。各点的原有程序判定及 `complete` 仍使用程序覆盖信息。
 
 [Siemens V20 Unified 变量属性](https://docs.tia.siemens.cloud/r/en-us/v20/functions-for-accessing-the-data-of-an-hmi-unified-device-rt-unified/hmisoftware-rt-unified/tags-rt-unified/accessing-tag-properties-rt-unified) · [Siemens V20 Unified 连接属性](https://docs.tia.siemens.cloud/r/en-us/v20/functions-for-accessing-the-data-of-an-hmi-unified-device-rt-unified/hmisoftware-rt-unified/connections-rt-unified/accessing-connection-properties-rt-unified) · [Siemens V20 Classic 变量表枚举](https://docs.tia.siemens.cloud/r/en-us/v20/tia-portal-openness-api-for-automation-of-engineering-workflows/tia-portal-openness-api/functions-for-accessing-the-data-of-an-hmi-device/tag-table/enumerating-tags-of-an-hmi-tag-table)

@@ -2,6 +2,7 @@ using ModelContextProtocol;
 using ModelContextProtocol.Protocol;
 using ModelContextProtocol.Server;
 using System;
+using System.Collections.Generic;
 using System.ComponentModel;
 using TiaMcpServer.Siemens;
 
@@ -26,7 +27,8 @@ namespace TiaMcpServer.ModelContextProtocol
             [Description("Disallow direct I/O use in GRAPH transitions and permanent pre/post instructions")] bool graphTransitionRuleEnabled = false,
             [Description("Exclude standard caller FBs with any of these positive block numbers")] int[]? skipFbNumbers = null,
             [Description("Exclude standard caller FBs with any of these exact names, ignoring case")] string[]? skipFbNames = null,
-            [Description("Allowed caller/callee pairs replacing the single caller and call-pin settings. Each entry contains fbReadOnly and callPinTarget objects. The latter requires a targetBlockNumber and/or targetBlockName. Each I-address row must match one complete pair.")] PlcInputAllowedUsage[]? allowedUsages = null)
+            [Description("Allowed caller/callee pairs replacing the single caller and call-pin settings. Each entry contains fbReadOnly and callPinTarget objects. The latter requires a targetBlockNumber and/or targetBlockName. Each I-address row must match one complete pair.")] PlcInputAllowedUsage[]? allowedUsages = null,
+            [Description("Optional verified Classic HMI connections: { HMI software path: { connection name: PLC software path } }. Used when Openness cannot identify the partner. Must agree with available project evidence.")] Dictionary<string, Dictionary<string, string>>? hmiConnectionMappings = null)
         {
             try
             {
@@ -34,7 +36,7 @@ namespace TiaMcpServer.ModelContextProtocol
                     fbRuleEnabled, requiredBlockType, requiredBlockNumber, requiredLanguage,
                     callPinRuleEnabled, requiredCallBlockType, requiredCallBlockNumber, requiredCallBlockName, graphTransitionRuleEnabled,
                     skipFbNumbers, skipFbNames, allowedUsages);
-                var data = Portal.AuditPlcIoUsage(softwarePath, audit);
+                var data = Portal.AuditPlcIoUsage(softwarePath, audit, new PlcIoHmiAudit(hmiConnectionMappings));
                 return new ResponseJsonReport
                 {
                     Ok = true,

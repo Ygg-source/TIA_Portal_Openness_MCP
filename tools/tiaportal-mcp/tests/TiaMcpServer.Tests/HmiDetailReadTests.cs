@@ -2,6 +2,7 @@ using System;
 using System.Collections;
 using System.Collections.Generic;
 using System.Linq;
+using System.Xml.Linq;
 using TiaMcpServer.ModelContextProtocol;
 using TiaMcpServer.Siemens;
 
@@ -32,6 +33,7 @@ namespace TiaMcpServer.Tests
             RunItemReading(check);
             RunTagTableWalk(check);
             RunIoBindings(check);
+            RunClassicIoExport(check);
             RunCollectionEnumeration(check);
             RunOutcome(check);
         }
@@ -308,6 +310,82 @@ namespace TiaMcpServer.Tests
             classicScan.ScanSoftware(classic, "Classic/Runtime", true, plcs, plc, true, symbols, true, audit);
             check(classicScan.Status == "FOUND" && classicScan.ToJson()["matchedBindingCount"]!.GetValue<int>() == 1,
                 "HMI audit reads exposed Classic dynamic attributes and visits the default table once");
+        }
+
+        private static void RunClassicIoExport(Action<bool, string> check)
+        {
+            var plc = new PlcIoHmiAudit.PlcEndpoint { Software = "PLC_A", Path = "Station/CPU", Station = "Station" };
+            var other = new PlcIoHmiAudit.PlcEndpoint { Software = "PLC_B", Path = "Remote/CPU", Station = "Remote" };
+            var plcs = new[] { plc, other };
+            var symbols = new[] { (Name: "Lamp:1", Address: (string?)"%Q2501.7") }
+                .ToLookup(t => t.Name, t => t.Address, StringComparer.OrdinalIgnoreCase);
+            var audit = new PlcIoUsageAudit(new[] { "%I4000.0", "%Q2501.7" }, true, null, false, "FB", 81, "LAD");
+            var table = new FakeTagTable("Runtime tags");
+            foreach (var name in new[] { "Light", "Input", "DbOnly", "Internal" })
+                table.Tags.Add(new FakeAttributeHolder(name, new Dictionary<string, object?>()));
+            var group = new FakeTagTableGroup("Nested", new[] { table });
+            object Panel(params object[] connections) => new
+            {
+                Name = "Runtime",
+                TagFolder = new { TagTables = Array.Empty<FakeTagTable>(), Folders = new[] { group } },
+                Connections = connections,
+            };
+            var mappings = new Dictionary<string, Dictionary<string, string>>
+            {
+                ["Panel/Runtime"] = new Dictionary<string, string> { ["Link"] = "Station/CPU" },
+            };
+            var xml = XDocument.Parse("""
+                <Document><Hmi.Tag.TagTable><ObjectList>
+                  <Hmi.Tag.Tag><AttributeList><Name>Light</Name></AttributeList><LinkList>
+                    <Connection TargetID="@OpenLink"><Name>Link</Name></Connection>
+                    <ControllerTag TargetID="@OpenLink"><Name>"Lamp:1"</Name></ControllerTag>
+                  </LinkList></Hmi.Tag.Tag>
+                  <Hmi.Tag.Tag><AttributeList><Name>Input</Name><AddressAccessMode>Absolute</AddressAccessMode>
+                    <LogicalAddress>%I4000.0</LogicalAddress></AttributeList><LinkList>
+                    <Connection TargetID="@OpenLink"><Name>Link</Name></Connection>
+                  </LinkList></Hmi.Tag.Tag>
+                  <Hmi.Tag.Tag><AttributeList><Name>DbOnly</Name>
+                    <LogicalAddress>"Data.Set".Slots[Selector]</LogicalAddress></AttributeList><LinkList>
+                    <Connection TargetID="@OpenLink"><Name>Link</Name></Connection>
+                    <ControllerTag TargetID="@OpenLink"><Name>"Data.Set".Slots[0]</Name></ControllerTag>
+                  </LinkList></Hmi.Tag.Tag>
+                  <Hmi.Tag.Tag><AttributeList><Name>Internal</Name></AttributeList></Hmi.Tag.Tag>
+                </ObjectList></Hmi.Tag.TagTable></Document>
+                """);
+            var exportCalls = 0;
+            XDocument Export(object candidate)
+            {
+                if (!ReferenceEquals(candidate, table)) throw new InvalidOperationException("Unexpected export table object.");
+                exportCalls++;
+                return xml;
+            }
+
+            PlcIoHmiAudit Scan(PlcIoHmiAudit scan, object panel)
+            {
+                scan.ScanSoftware(panel, "Panel/Runtime", true, plcs, plc, true, symbols, true, audit,
+                    Export, new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "Data.Set" });
+                return scan;
+            }
+
+            var found = Scan(new PlcIoHmiAudit(mappings), Panel());
+            var summary = found.ToJson();
+            PlcInputSpan.TryParse("%Q2501.7", out var light);
+            PlcInputSpan.TryParse("%I4000.0", out var input);
+            check(found.Status == "FOUND" && exportCalls == 1 && summary["tagTableCount"]!.GetValue<int>() == 1
+                && summary["xmlFallbackTableCount"]!.GetValue<int>() == 1 && summary["variableCount"]!.GetValue<int>() == 4
+                && found.Bindings(light).Single()!["tagTablePath"]!.ToString() == "Nested/Runtime tags"
+                && found.Bindings(input).Single()!["bindingKind"]!.ToString() == "absoluteAddress",
+                "HMI audit: one SimaticML export per failing Classic table, resolving Q symbols and absolute I/O through a verified partner");
+            var unmapped = Scan(new PlcIoHmiAudit(), Panel());
+            var conflict = Scan(new PlcIoHmiAudit(mappings), Panel(new { Name = "Link", Partner = "PLC_B", Station = "Remote" }));
+            check(unmapped.Status == "INCOMPLETE" && conflict.Status == "INCOMPLETE"
+                && unmapped.Bindings(light).Count == 0 && conflict.Bindings(light).Count == 0,
+                "HMI audit: a missing endpoint or conflicting configured partner does not establish a binding");
+            table.Tags.Add(new FakeAttributeHolder("MissingFromXml", new Dictionary<string, object?>()));
+            var partial = Scan(new PlcIoHmiAudit(mappings), Panel());
+            check(partial.Status == "INCOMPLETE" && partial.Bindings(light).Count == 1
+                && partial.ToJson()["issues"]!.AsArray().Any(issue => issue!["code"]!.ToString() == "TAG_TABLE_XML_MISMATCH"),
+                "HMI audit: a partial Classic export preserves proven bindings and reports uncovered tags");
         }
 
         private static void RunOutcome(Action<bool, string> check)

@@ -39,6 +39,7 @@ pwsh.exe -NoProfile -File "<技能目录>\scripts\Read-AuditConfig.ps1" -Initial
 | checks.callPinTarget.targetBlockNumber | 启用时填 B 的正整数块编号。停用时可填 null。 |
 | checks.callPinTarget.targetBlockName | 启用时填 B 在 TIA 工程中的实际完整名称。停用时可留空。 |
 | checks.allowedUsages | 可选非空数组。每项包含一组 `fbReadOnly` 和 `callPinTarget`。出现时使用数组内的组合规则。 |
+| checks.hmiConnectionMappings | 可选对象。按 HMI 软件路径和连接名提供工程已核实的 Classic HMI 伙伴，例如 `{"HMI站点/HMI_RT_1":{"PLC_1":"PLC站点/CPU"}}`。 |
 | checks.graphDirectUse.enabled | true 时检查 GRAPH 转换条件、前固定指令、后固定指令是否直接使用 I/O 点。 |
 | report.outputDirectory | 填本机完整目录路径。留空时使用 Windows 文档目录下的 TIA-PLC-IO-Audit-Reports。JSON 中可写 D:/Reports/TIA 或 D:\\Reports\\TIA。 |
 | report.fileNamePrefix | HTML 文件名前缀。脚本自动加时间戳和扩展名。 |
@@ -78,7 +79,7 @@ pwsh.exe -NoProfile -File "<技能目录>\scripts\Read-AuditConfig.ps1" -Path "D
 
 ## HTML 报告
 
-HMI 列显示绑定软件、变量表路径、变量名、连接和绑定方式。HMI 扫描汇总显示软件、变量、匹配数量及失败原因。绑定表示工程中配置了变量关联。画面使用及运行时访问超出检查范围。GRAPH、调用者和引脚仍按 PLC 程序证据判断。
+HMI 列显示绑定软件、变量表路径、变量名、连接和绑定方式。HMI 扫描汇总显示软件、变量表、SimaticML 回退表、变量、匹配数量及失败原因。绑定表示工程中配置了变量关联。画面使用及运行时访问超出检查范围。GRAPH、调用者和引脚仍按 PLC 程序证据判断。
 
 报告首页显示工程、PLC、CPU 型号、订货号、范围和检查时间。CPU 型号和订货号仅供核对。检测总数使用 MCP 的 checkedInputCount，等于合格、不合格、无法确认、未评价之和。同一审计点即使有多处违规，也只计一次。注释排除和未使用单独计数。只有 HMI 绑定的点也保留明细，并沿用 MCP 的程序状态。无法确认使用情况的 I/O 点仍留在明细与检测统计中。
 

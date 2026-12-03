@@ -27,6 +27,8 @@ description: 用 TIA Portal V20 MCP 按 JSON 配置只读审计 PLC I/Q 点的�
 7. 调用 GetProjectTree，只从目标工程树提取实际的 PlcSoftware 节点和可用软件对象路径。工程文件路径与 PLC Software 对象路径分别使用。
 8. 按 JSON 的 plc.softwarePath 精确匹配 PLC 软件。配置留空且只有一个 PLC Software 时自动选择。有多套时列出可用路径并询问。无 PLC、路径不存在或不能唯一对应节点时停止并说明原因。
 9. 把选定的软件对象路径填入 toolArguments.softwarePath，按其余参数调用一次 AuditPlcIoUsage。配置含 `allowedUsages` 时原样传递 `fbReadOnly` 和 `callPinTarget` 组合，由 MCP 判定单行是否命中任意一整组。旧配置沿用单组调用者和引脚规则。调用者和引脚规则仅适用于 I 点。启用引脚方向限制时，I 点允许指定 FB/FC 的 Input、InOut，也可使用 MCP 已确认的常开、常闭触点连接。O 点只检查 GRAPH 直接使用和注释。MCP 负责 GRAPH 转换条件及前后固定指令，以及 STL 的读、写、调用引脚、SET 和 SAVE。固定排除 Know-how protected、ProDiag OB、ProDiag FB、系统和安全程序以及工艺对象交叉引用。所有结果以 MCP 为准。保留 INCOMPLETE 和覆盖不完整标志，禁止自行阅读程序补判或根据 Call Wire 重算引脚判定。
+
+   配置含 `hmiConnectionMappings` 时，先核对工具签名支持该参数，再按原值传递。映射只用于已有工程证据核实的 Classic HMI 通信伙伴。变量表属性读取及 SimaticML 回退由 MCP 执行。
 10. 用完整响应生成 HTML。审计包含 I 点时，对所选 PLC 调用 GetBlocksWithHierarchy，获取调用目标的块身份与保护状态，用于确定报告可展示的 B 目标。审计响应与适用的块清单分别保存为本次临时 JSON。直接返回时原样保存。响应携带 meta.exportId 时，在同一 MCP 会话用 SaveExport(raw=true) 写入新文件。SaveExport 不可用时，从偏移 0 用 GetExport 按 nextOffset 读到 eof=true，原样拼接并核对字符总长。截断的审计响应不能出报告。需要块清单但取不到时，在答复中说明 B 目标与引脚的显示限制，报告仍保留 MCP 的引脚结论。
 
    调用者 A 优先取 TIA 交叉引用。I 点的被调用 FB/FC B、实参引脚和方向取 SimaticML。O 点的位置检查和引脚检查列显示“不适用”，保留供 GRAPH 定位的程序位置。报告使用 MCP 合并后的引用。对旧响应，只在同一普通程序块、网络和访问类型下可靠对应的简单符号引用中合并交叉引用摘要与解析位置。保留不同位置、各实际引脚连接及 MCP 的原判定。

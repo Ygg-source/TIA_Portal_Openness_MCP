@@ -127,6 +127,9 @@ $hmiHtml = if ($data.hmiScan) {
     $hmiStats = '软件 {0}，成功 {1}，失败 {2}，读取变量 {3}，已解析 I/O 绑定 {4}，无法解析 {5}，范围内匹配 {6}。' -f
         $scan.softwareCount, $scan.successfulSoftwareCount, $scan.failedSoftwareCount, $scan.variableCount,
         $scan.resolvedBindingCount, $scan.unresolvedBindingCount, $scan.matchedBindingCount
+    if ($null -ne $scan.tagTableCount) {
+        $hmiStats += ' 变量表 {0}，SimaticML 回退 {1} 张。' -f $scan.tagTableCount, $scan.xmlFallbackTableCount
+    }
     $issues = foreach ($issue in $scan.issues) {
         '<li>{0} · {1} · {2}</li>' -f (Html $issue.source), (Html $issue.code), (Html $issue.reason)
     }

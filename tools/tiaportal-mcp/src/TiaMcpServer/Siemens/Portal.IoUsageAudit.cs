@@ -48,7 +48,7 @@ namespace TiaMcpServer.Siemens
             };
         }
 
-        internal JsonObject AuditPlcIoUsage(string softwarePath, PlcIoUsageAudit audit)
+        internal JsonObject AuditPlcIoUsage(string softwarePath, PlcIoUsageAudit audit, PlcIoHmiAudit hmi)
         {
             const string tool = "AuditPlcIoUsage";
             var plc = RequirePlc(tool, softwarePath);
@@ -181,7 +181,6 @@ namespace TiaMcpServer.Siemens
             }
             var byPath = blockPaths.ToLookup(b => b.Path, b => b.Block, StringComparer.OrdinalIgnoreCase);
             var tagIdentities = new Dictionary<string, List<PlcInputAuditPoint?>>(StringComparer.OrdinalIgnoreCase);
-            var hmi = new PlcIoHmiAudit();
             var (hmiSoftware, plcs, selectedEndpoint, hmiInventoryComplete) = ReadIoHmiInventory(plc, hmi);
             var hmiStations = new HashSet<string>(hmiSoftware.Values.Select(item => item.Station), StringComparer.OrdinalIgnoreCase);
 
@@ -464,12 +463,16 @@ namespace TiaMcpServer.Siemens
             var cpuModel = ReadInputAuditCpuAttribute(cpu, "TypeName", warnings);
             var orderNumber = ReadInputAuditCpuAttribute(cpu, "OrderNumber", warnings);
             var hmiSymbols = symbols.ToLookup(t => t.Name, t => t.Address, StringComparer.OrdinalIgnoreCase);
+            var hmiDataBlocks = new HashSet<string>(blocks.Values.Where(b => b.Type is "GlobalDB" or "InstanceDB")
+                .GroupBy(b => b.Name, StringComparer.OrdinalIgnoreCase).Where(g => g.Count() == 1).Select(g => g.Key),
+                StringComparer.OrdinalIgnoreCase);
             foreach (var entry in hmiSoftware)
             {
                 try
                 {
                     hmi.ScanSoftware(entry.Key, entry.Value.Path, entry.Key is HmiTarget, plcs, selectedEndpoint,
-                        hmiInventoryComplete, hmiSymbols, symbolInventoryComplete && unitFailure == null, audit);
+                        hmiInventoryComplete, hmiSymbols, symbolInventoryComplete && unitFailure == null, audit,
+                        ExportClassicAuditTagTable, inventoryComplete ? hmiDataBlocks : null);
                 }
                 catch (Exception ex) when (!PortalFailureClassifier.IsPortalProcessLost(ex))
                 {
@@ -531,7 +534,7 @@ namespace TiaMcpServer.Siemens
                         case PlcSoftware plc:
                             var endpoint = new PlcIoHmiAudit.PlcEndpoint
                             {
-                                Software = plc.Name, Station = station, Cpu = item.Name,
+                                Software = plc.Name, Path = path, Station = station, Cpu = item.Name,
                                 ReadAddresses = () => ReadIoPlcAddresses(item),
                             };
                             plcs.Add(endpoint);
@@ -580,6 +583,21 @@ namespace TiaMcpServer.Siemens
             catch (Exception ex) when (!PortalFailureClassifier.IsPortalProcessLost(ex)) { InventoryFailure("<ungrouped devices>", ex); }
 
             return (software, plcs, selectedEndpoint, inventoryComplete);
+        }
+
+        private static XDocument ExportClassicAuditTagTable(object table)
+        {
+            var file = new FileInfo(Path.Combine(Path.GetTempPath(), "tia-io-hmi-" + Guid.NewGuid().ToString("N") + ".xml"));
+            try
+            {
+                ((global::Siemens.Engineering.Hmi.Tag.TagTable)table).Export(file, ExportOptions.None);
+                using var reader = XmlReader.Create(file.FullName);
+                return XDocument.Load(reader);
+            }
+            finally
+            {
+                File.Delete(file.FullName);
+            }
         }
 
         private static IReadOnlyCollection<string> ReadIoPlcAddresses(DeviceItem cpu)
